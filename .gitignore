@@ -1,0 +1,135 @@
+# ===== 环境变量文件 =====
+.env
+.env.local
+.env.development
+.env.test
+.env.production
+.env.*
+
+# ===== Go 编译产物 =====
+# 二进制文件
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+main
+server
+app
+cmd/*/main
+cmd/*/server
+cmd/*/app
+
+# Go 工作区文件
+go.work
+go.work.sum
+
+# Go 模块缓存
+go.sum.backup
+
+# ===== 构建和输出目录 =====
+/dist/
+/build/
+/out/
+/bin/
+
+# ===== 依赖目录 =====
+/vendor/
+
+# ===== 测试和性能分析 =====
+# 测试文件
+*.test
+*.bench
+
+# 性能分析文件
+*.prof
+*.cpu
+*.mem
+*.trace
+
+# 覆盖率文件
+coverage.out
+coverage.html
+c.out
+profile.out
+
+# ===== 开发工具 =====
+# Air 热重载工具
+.air.toml
+air_tmp/
+tmp/
+
+# Delve 调试器
+__debug_bin
+
+# ===== 日志文件 =====
+*.log
+logs/
+
+# ===== 数据库文件 =====
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+
+# ===== 临时文件 =====
+*.tmp
+*.temp
+*.bak
+*.backup
+*.orig
+*.rej
+*.patch
+*.diff
+
+# ===== IDE和编辑器文件 =====
+.vscode/
+.idea/
+*.iml
+*.ipr
+*.iws
+*.swp
+*.swo
+*~
+
+# ===== 操作系统文件 =====
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+ehthumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# ===== 证书和密钥文件 =====
+*.pem
+*.key
+*.crt
+*.cer
+*.p12
+*.pfx
+
+# ===== 配置文件 =====
+config/local.json
+config/production.json
+secrets.json
+
+# ===== 文档生成 =====
+docs/_build/
+site/
+
+# ===== 其他 =====
+# Makefile 生成的文件
+*.o
+*.a
+
+# 压缩文件
+*.zip
+*.tar.gz
+*.rar
