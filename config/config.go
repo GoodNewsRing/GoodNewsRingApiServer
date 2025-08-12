@@ -1,0 +1,64 @@
+package config
+
+import (
+	"log"
+	"os"
+	"strconv"
+
+	"github.com/joho/godotenv"
+)
+
+type Config struct {
+	DBHost         string
+	DBPort         int
+	DBUser         string
+	DBPassword     string
+	DBName         string
+	JWTSecret      string
+	JWTExpireHours int
+	GithubClientID string
+	GithubSecret   string
+	ServerPort     int
+	CorsOrigin     string
+	AudioFilesPath string
+}
+
+var AppConfig *Config
+
+func LoadConfig() {
+	err := godotenv.Load()
+	if err != nil {
+		log.Println("Warning: .env file not found, using environment variables")
+	}
+
+	AppConfig = &Config{
+		DBHost:         getEnv("DB_HOST", "localhost"),
+		DBPort:         getEnvAsInt("DB_PORT", 3306),
+		DBUser:         getEnv("DB_USER", "root"),
+		DBPassword:     getEnv("DB_PASSWORD", "password"),
+		DBName:         getEnv("DB_NAME", "goodnewsring"),
+		JWTSecret:      getEnv("JWT_SECRET", "your-secret-key-here"),
+		JWTExpireHours: getEnvAsInt("JWT_EXPIRE_HOURS", 24),
+		GithubClientID: getEnv("GITHUB_CLIENT_ID", ""),
+		GithubSecret:   getEnv("GITHUB_CLIENT_SECRET", ""),
+		ServerPort:     getEnvAsInt("SERVER_PORT", 58306),
+		CorsOrigin:     getEnv("CORS_ORIGIN", "http://localhost:58307"),
+		AudioFilesPath: getEnv("AUDIO_FILES_PATH", "./audio"),
+	}
+}
+
+func getEnv(key, defaultValue string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return defaultValue
+}
+
+func getEnvAsInt(key string, defaultValue int) int {
+	if value := os.Getenv(key); value != "" {
+		if intValue, err := strconv.Atoi(value); err == nil {
+			return intValue
+		}
+	}
+	return defaultValue
+} 
