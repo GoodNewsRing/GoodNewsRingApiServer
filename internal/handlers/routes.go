@@ -14,6 +14,7 @@ func SetupRoutes(r *gin.Engine) {
 	githubHandler := NewGitHubHandler()
 	screenEventHandler := NewScreenEventHandler()
 	pinnedProductHandler := NewPinnedProductHandler()
+	dashboardHandler := NewDashboardHandler()
 
 	// 公开路由
 	api := r.Group("/api")
@@ -29,6 +30,9 @@ func SetupRoutes(r *gin.Engine) {
 		// 用户相关
 		authenticated.GET("/user", userHandler.GetCurrentUser)
 		authenticated.POST("/user/renew-token", userHandler.RenewApiToken)
+
+		// 仪表板相关
+		authenticated.GET("/dashboard/stats", dashboardHandler.GetDashboardStats)
 
 		// 产品相关
 		authenticated.POST("/products", productHandler.CreateProduct)

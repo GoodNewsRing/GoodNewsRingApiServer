@@ -25,11 +25,12 @@ func (s *ProductService) GetProductByID(productID uint) (*models.Product, error)
 	return &product, nil
 }
 
-func (s *ProductService) UpdateProduct(productID uint, name, description, githubRepo string) error {
+func (s *ProductService) UpdateProduct(productID uint, name, description, githubRepo, homepageURL string) error {
 	updates := map[string]interface{}{
-		"name":        name,
-		"description": description,
-		"github_repo": githubRepo,
+		"name":         name,
+		"description":  description,
+		"github_repo":  githubRepo,
+		"homepage_url": homepageURL,
 	}
 	return database.DB.Model(&models.Product{}).Where("id = ?", productID).Updates(updates).Error
 }
@@ -74,4 +75,71 @@ func (s *ProductService) IsUserProductOwner(productID, userID uint) bool {
 	var count int64
 	database.DB.Model(&models.Product{}).Where("id = ? AND owner_id = ?", productID, userID).Count(&count)
 	return count > 0
+}
+
+// GetUserTeamMembersCount 获取用户参与的所有产品的团队成员总数（去重）
+func (s *ProductService) GetUserTeamMembersCount(userID uint) (int, error) {
+	// 获取用户参与的所有产品ID
+	var productIDs []uint
+	err := database.DB.Model(&models.Product{}).
+		Select("products.id").
+		Joins("LEFT JOIN product_members ON products.id = product_members.product_id").
+		Where("product_members.user_id = ? OR products.owner_id = ?", userID, userID).
+		Group("products.id").
+		Pluck("id", &productIDs).Error
+
+	if err != nil {
+		return 0, err
+	}
+
+	if len(productIDs) == 0 {
+		return 0, nil
+	}
+
+	// 使用map来去重所有参与这些产品的用户ID
+	userSet := make(map[uint]bool)
+
+	// 添加所有产品的所有者
+	var owners []uint
+	err = database.DB.Model(&models.Product{}).
+		Select("owner_id").
+		Where("id IN ?", productIDs).
+		Pluck("owner_id", &owners).Error
+
+	if err != nil {
+		return 0, err
+	}
+
+	for _, ownerID := range owners {
+		userSet[ownerID] = true
+	}
+
+	// 添加所有产品的成员
+	var members []uint
+	err = database.DB.Model(&models.ProductMember{}).
+		Select("user_id").
+		Where("product_id IN ?", productIDs).
+		Pluck("user_id", &members).Error
+
+	if err != nil {
+		return 0, err
+	}
+
+	for _, memberID := range members {
+		userSet[memberID] = true
+	}
+
+	// 返回去重后的用户数量
+	return len(userSet), nil
+}
+
+// GetUserRecentProducts 获取用户最近创建的产品
+func (s *ProductService) GetUserRecentProducts(userID uint, limit int) ([]models.Product, error) {
+	var products []models.Product
+	err := database.DB.Preload("Owner").
+		Where("owner_id = ?", userID).
+		Order("created_at DESC").
+		Limit(limit).
+		Find(&products).Error
+	return products, err
 }

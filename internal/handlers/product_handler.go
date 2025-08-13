@@ -114,6 +114,7 @@ func (h *ProductHandler) UpdateProduct(c *gin.Context) {
 		Name        string `json:"name"`
 		Description string `json:"description"`
 		GithubRepo  string `json:"github_repo"`
+		HomepageURL string `json:"homepage_url"`
 	}
 
 	if err := c.ShouldBindJSON(&updateData); err != nil {
@@ -121,7 +122,7 @@ func (h *ProductHandler) UpdateProduct(c *gin.Context) {
 		return
 	}
 
-	if err := h.productService.UpdateProduct(uint(productID), updateData.Name, updateData.Description, updateData.GithubRepo); err != nil {
+	if err := h.productService.UpdateProduct(uint(productID), updateData.Name, updateData.Description, updateData.GithubRepo, updateData.HomepageURL); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update product"})
 		return
 	}

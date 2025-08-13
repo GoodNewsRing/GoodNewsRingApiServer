@@ -12,6 +12,7 @@ type Product struct {
 	Description string         `json:"description" gorm:"type:text"`
 	OwnerID     uint           `json:"owner_id" gorm:"not null"`
 	GithubRepo  string         `json:"github_repo" gorm:"type:varchar(500)"`
+	HomepageURL string         `json:"homepage_url" gorm:"type:varchar(500)"`
 	CreatedAt   time.Time      `json:"created_at"`
 	UpdatedAt   time.Time      `json:"updated_at"`
 	DeletedAt   gorm.DeletedAt `json:"deleted_at" gorm:"index"`
