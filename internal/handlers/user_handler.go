@@ -48,10 +48,9 @@ func (h *UserHandler) GitHubCallback(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"token": token,
-		"user":  user,
-	})
+	// 重定向到前端并携带token
+	frontendURL := "http://localhost:58307/login?token=" + token
+	c.Redirect(http.StatusFound, frontendURL)
 }
 
 // 获取当前用户信息
@@ -86,4 +85,4 @@ func (h *UserHandler) RenewApiToken(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"api_token": newToken})
-} 
+}

@@ -9,18 +9,18 @@ import (
 type Metric struct {
 	ID          uint           `json:"id" gorm:"primaryKey"`
 	ProductID   uint           `json:"product_id" gorm:"not null"`
-	Name        string         `json:"name" gorm:"not null"`
-	Description string         `json:"description"`
-	Type        string         `json:"type" gorm:"not null"` // github_star, github_fork, github_watch, github_issue, github_pr, custom
-	Unit        string         `json:"unit"` // 单位，如 "个", "次" 等
-	AudioFile   string         `json:"audio_file"` // 音频文件路径
+	Name        string         `json:"name" gorm:"type:varchar(255);not null"`
+	Description string         `json:"description" gorm:"type:text"`
+	Type        string         `json:"type" gorm:"type:varchar(100);not null"` // github_star, github_fork, github_watch, github_issue, github_pr, custom
+	Unit        string         `json:"unit" gorm:"type:varchar(50)"`           // 单位，如 "个", "次" 等
+	AudioFile   string         `json:"audio_file" gorm:"type:varchar(500)"`    // 音频文件路径
 	CreatedAt   time.Time      `json:"created_at"`
 	UpdatedAt   time.Time      `json:"updated_at"`
 	DeletedAt   gorm.DeletedAt `json:"deleted_at" gorm:"index"`
-	
+
 	// 关联关系
-	Product      Product        `json:"product" gorm:"foreignKey:ProductID"`
-	Reports      []MetricReport `json:"reports" gorm:"foreignKey:MetricID"`
+	Product Product        `json:"product" gorm:"foreignKey:ProductID"`
+	Reports []MetricReport `json:"reports" gorm:"foreignKey:MetricID"`
 }
 
 type MetricReport struct {
@@ -29,14 +29,14 @@ type MetricReport struct {
 	ProductID uint           `json:"product_id" gorm:"not null"`
 	UserID    uint           `json:"user_id" gorm:"not null"`
 	Value     float64        `json:"value" gorm:"not null"`
-	Change    float64        `json:"change"` // 变化量
-	Message   string         `json:"message"` // 变化描述
+	Change    float64        `json:"change"`                   // 变化量
+	Message   string         `json:"message" gorm:"type:text"` // 变化描述
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
 	DeletedAt gorm.DeletedAt `json:"deleted_at" gorm:"index"`
-	
+
 	// 关联关系
-	Metric  Metric `json:"metric" gorm:"foreignKey:MetricID"`
+	Metric  Metric  `json:"metric" gorm:"foreignKey:MetricID"`
 	Product Product `json:"product" gorm:"foreignKey:ProductID"`
 	User    User    `json:"user" gorm:"foreignKey:UserID"`
-} 
+}

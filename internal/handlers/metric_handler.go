@@ -29,15 +29,15 @@ func (h *MetricHandler) CreateMetric(c *gin.Context) {
 		return
 	}
 
-	productID, err := strconv.ParseUint(c.Param("product_id"), 10, 32)
+	productID, err := strconv.ParseUint(c.Param("id"), 10, 32)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid product ID"})
 		return
 	}
 
 	// 检查用户是否有权限在该产品中创建指标
-	if !h.productService.IsUserProductMember(uint(productID), userID.(uint)) && 
-	   !h.productService.IsUserProductOwner(uint(productID), userID.(uint)) {
+	if !h.productService.IsUserProductMember(uint(productID), userID.(uint)) &&
+		!h.productService.IsUserProductOwner(uint(productID), userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
 	}
@@ -66,15 +66,15 @@ func (h *MetricHandler) GetProductMetrics(c *gin.Context) {
 		return
 	}
 
-	productID, err := strconv.ParseUint(c.Param("product_id"), 10, 32)
+	productID, err := strconv.ParseUint(c.Param("id"), 10, 32)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid product ID"})
 		return
 	}
 
 	// 检查用户是否有权限访问该产品
-	if !h.productService.IsUserProductMember(uint(productID), userID.(uint)) && 
-	   !h.productService.IsUserProductOwner(uint(productID), userID.(uint)) {
+	if !h.productService.IsUserProductMember(uint(productID), userID.(uint)) &&
+		!h.productService.IsUserProductOwner(uint(productID), userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
 	}
@@ -110,8 +110,8 @@ func (h *MetricHandler) ReportMetric(c *gin.Context) {
 	}
 
 	// 检查用户是否有权限上报该指标
-	if !h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) && 
-	   !h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
+	if !h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
+		!h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
 	}
@@ -156,8 +156,8 @@ func (h *MetricHandler) ReportMetricByApiToken(c *gin.Context) {
 	}
 
 	// 检查用户是否有权限上报该指标
-	if !h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) && 
-	   !h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
+	if !h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
+		!h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
 	}
@@ -216,8 +216,8 @@ func (h *MetricHandler) GetMetricHistory(c *gin.Context) {
 	}
 
 	// 检查用户是否有权限访问该指标
-	if !h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) && 
-	   !h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
+	if !h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
+		!h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
 	}
@@ -239,7 +239,7 @@ func (h *MetricHandler) GetProductMetricsHistory(c *gin.Context) {
 		return
 	}
 
-	productID, err := strconv.ParseUint(c.Param("product_id"), 10, 32)
+	productID, err := strconv.ParseUint(c.Param("id"), 10, 32)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid product ID"})
 		return
@@ -252,8 +252,8 @@ func (h *MetricHandler) GetProductMetricsHistory(c *gin.Context) {
 	}
 
 	// 检查用户是否有权限访问该产品
-	if !h.productService.IsUserProductMember(uint(productID), userID.(uint)) && 
-	   !h.productService.IsUserProductOwner(uint(productID), userID.(uint)) {
+	if !h.productService.IsUserProductMember(uint(productID), userID.(uint)) &&
+		!h.productService.IsUserProductOwner(uint(productID), userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
 	}
@@ -265,4 +265,4 @@ func (h *MetricHandler) GetProductMetricsHistory(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"history": history})
-} 
+}

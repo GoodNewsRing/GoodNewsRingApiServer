@@ -28,8 +28,9 @@ func (s *ProductService) GetProductByID(productID uint) (*models.Product, error)
 func (s *ProductService) GetUserProducts(userID uint) ([]models.Product, error) {
 	var products []models.Product
 	err := database.DB.Preload("Owner").Preload("Members.User").Preload("Metrics").
-		Joins("JOIN product_members ON products.id = product_members.product_id").
+		Joins("LEFT JOIN product_members ON products.id = product_members.product_id").
 		Where("product_members.user_id = ? OR products.owner_id = ?", userID, userID).
+		Group("products.id").
 		Find(&products).Error
 	return products, err
 }
@@ -64,4 +65,4 @@ func (s *ProductService) IsUserProductOwner(productID, userID uint) bool {
 	var count int64
 	database.DB.Model(&models.Product{}).Where("id = ? AND owner_id = ?", productID, userID).Count(&count)
 	return count > 0
-} 
+}

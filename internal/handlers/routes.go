@@ -10,6 +10,9 @@ func SetupRoutes(r *gin.Engine) {
 	userHandler := NewUserHandler()
 	productHandler := NewProductHandler()
 	metricHandler := NewMetricHandler()
+	wsHandler := NewWebSocketHandler()
+	githubHandler := NewGitHubHandler()
+	screenEventHandler := NewScreenEventHandler()
 
 	// 公开路由
 	api := r.Group("/api")
@@ -34,11 +37,32 @@ func SetupRoutes(r *gin.Engine) {
 		authenticated.DELETE("/products/:id/members/:member_id", productHandler.RemoveMember)
 
 		// 指标相关
-		authenticated.POST("/products/:product_id/metrics", metricHandler.CreateMetric)
-		authenticated.GET("/products/:product_id/metrics", metricHandler.GetProductMetrics)
+		authenticated.POST("/products/:id/metrics", metricHandler.CreateMetric)
+		authenticated.GET("/products/:id/metrics", metricHandler.GetProductMetrics)
 		authenticated.POST("/metrics/:metric_id/report", metricHandler.ReportMetric)
 		authenticated.GET("/metrics/:metric_id/history", metricHandler.GetMetricHistory)
-		authenticated.GET("/products/:product_id/metrics/history", metricHandler.GetProductMetricsHistory)
+		authenticated.GET("/products/:id/metrics/history", metricHandler.GetProductMetricsHistory)
+
+		// GitHub相关
+		authenticated.POST("/github/fetch", githubHandler.FetchRepoInfo)
+		authenticated.POST("/github/refresh", githubHandler.RefreshRepoInfo)
+		authenticated.POST("/github/batch-fetch", githubHandler.BatchFetchRepos)
+		authenticated.GET("/github/repos/by-name/:full_name", githubHandler.GetRepoByFullName)
+		authenticated.GET("/github/repos/by-id/:repo_id/history", githubHandler.GetRepoHistory)
+		authenticated.POST("/github/trigger-update", githubHandler.TriggerRepoUpdate)
+
+		// 大屏事件相关
+		authenticated.GET("/screen-events/products/:product_id/unread", screenEventHandler.GetUnreadEvents)
+		authenticated.GET("/screen-events/products/:product_id/recent", screenEventHandler.GetRecentEvents)
+		authenticated.GET("/screen-events/products/:product_id/stats", screenEventHandler.GetEventStats)
+		authenticated.GET("/screen-events/products/:product_id/range", screenEventHandler.GetEventsByDateRange)
+		authenticated.GET("/screen-events/products/:product_id/type/:event_type", screenEventHandler.GetEventsByType)
+		authenticated.PUT("/screen-events/:event_id/read", screenEventHandler.MarkEventAsRead)
+		authenticated.PUT("/screen-events/products/:product_id/read-all", screenEventHandler.MarkAllEventsAsRead)
+		authenticated.DELETE("/screen-events/:event_id", screenEventHandler.DeleteEvent)
+		authenticated.GET("/screen-events/:event_id", screenEventHandler.GetEventByID)
+		authenticated.GET("/screen-events/metrics/:metric_id", screenEventHandler.GetEventsByMetric)
+		authenticated.POST("/screen-events/products/:product_id/test", screenEventHandler.CreateTestEvent)
 	}
 
 	// API Token认证的路由
@@ -47,4 +71,15 @@ func SetupRoutes(r *gin.Engine) {
 	{
 		apiToken.POST("/metrics/:metric_id/report", metricHandler.ReportMetricByApiToken)
 	}
-} 
+
+	// WebSocket路由（不需要中间件，在handler中验证token）
+	r.GET("/ws/products/:id", wsHandler.HandleProductWebSocket)
+
+	// WebSocket管理路由
+	wsApi := api.Group("/ws")
+	wsApi.Use(middleware.AuthMiddleware())
+	{
+		wsApi.POST("/products/:id/simulate", wsHandler.SimulateMetricUpdate)
+		wsApi.GET("/status", wsHandler.GetConnectionStatus)
+	}
+}

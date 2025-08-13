@@ -1,0 +1,84 @@
+package models
+
+import (
+	"time"
+
+	"gorm.io/gorm"
+)
+
+// GitHubRepo GitHub仓库信息表
+type GitHubRepo struct {
+	ID          uint           `json:"id" gorm:"primaryKey"`
+	Owner       string         `json:"owner" gorm:"type:varchar(255);not null"`        // 仓库所有者
+	Name        string         `json:"name" gorm:"type:varchar(255);not null"`         // 仓库名称
+	FullName    string         `json:"full_name" gorm:"type:varchar(500);uniqueIndex"` // 完整名称 owner/name
+	Description string         `json:"description" gorm:"type:text"`                   // 仓库描述
+	Language    string         `json:"language" gorm:"type:varchar(100)"`              // 主要编程语言
+	Stars       int            `json:"stars" gorm:"default:0"`                         // Star数量
+	Forks       int            `json:"forks" gorm:"default:0"`                         // Fork数量
+	Watchers    int            `json:"watchers" gorm:"default:0"`                      // Watch数量
+	Issues      int            `json:"issues" gorm:"default:0"`                        // 开放Issue数量
+	PullReqs    int            `json:"pull_reqs" gorm:"default:0"`                     // 开放PR数量
+	Size        int            `json:"size" gorm:"default:0"`                          // 仓库大小(KB)
+	DefaultBranch string       `json:"default_branch" gorm:"type:varchar(100)"`        // 默认分支
+	IsPrivate   bool           `json:"is_private" gorm:"default:false"`                // 是否私有
+	IsFork      bool           `json:"is_fork" gorm:"default:false"`                   // 是否为Fork
+	IsArchived  bool           `json:"is_archived" gorm:"default:false"`               // 是否已归档
+	CreatedAt   time.Time      `json:"created_at"`                                     // 创建时间
+	UpdatedAt   time.Time      `json:"updated_at"`                                     // 更新时间
+	DeletedAt   gorm.DeletedAt `json:"deleted_at" gorm:"index"`                        // 软删除
+	LastFetchAt time.Time      `json:"last_fetch_at"`                                  // 最后抓取时间
+	FetchCount  int            `json:"fetch_count" gorm:"default:0"`                   // 抓取次数
+}
+
+// GitHubRepoHistory GitHub仓库历史数据表，用于记录指标变化
+type GitHubRepoHistory struct {
+	ID        uint           `json:"id" gorm:"primaryKey"`
+	RepoID    uint           `json:"repo_id" gorm:"not null"`                    // 关联的仓库ID
+	Stars     int            `json:"stars" gorm:"default:0"`                     // 当时的Star数量
+	Forks     int            `json:"forks" gorm:"default:0"`                     // 当时的Fork数量
+	Watchers  int            `json:"watchers" gorm:"default:0"`                  // 当时的Watch数量
+	Issues    int            `json:"issues" gorm:"default:0"`                    // 当时的开放Issue数量
+	PullReqs  int            `json:"pull_reqs" gorm:"default:0"`                 // 当时的开放PR数量
+	CreatedAt time.Time      `json:"created_at"`                                 // 记录时间
+	UpdatedAt time.Time      `json:"updated_at"`                                 // 更新时间
+	DeletedAt gorm.DeletedAt `json:"deleted_at" gorm:"index"`                    // 软删除
+
+	// 关联关系
+	Repo GitHubRepo `json:"repo" gorm:"foreignKey:RepoID"`
+}
+
+// ScreenEvent 大屏事件表，用于存储需要在大屏上显示的事件
+type ScreenEvent struct {
+	ID          uint           `json:"id" gorm:"primaryKey"`
+	ProductID   uint           `json:"product_id" gorm:"not null"`                     // 关联的产品ID
+	MetricID    uint           `json:"metric_id" gorm:"not null"`                      // 关联的指标ID
+	EventType   string         `json:"event_type" gorm:"type:varchar(100);not null"`  // 事件类型：github_star, github_fork等
+	Title       string         `json:"title" gorm:"type:varchar(500);not null"`       // 事件标题
+	Message     string         `json:"message" gorm:"type:text"`                       // 事件消息
+	OldValue    float64        `json:"old_value"`                                      // 变化前的值
+	NewValue    float64        `json:"new_value"`                                      // 变化后的值
+	Change      float64        `json:"change"`                                         // 变化量
+	IsRead      bool           `json:"is_read" gorm:"default:false"`                   // 是否已读
+	AudioFile   string         `json:"audio_file" gorm:"type:varchar(500)"`            // 音频文件路径
+	CreatedAt   time.Time      `json:"created_at"`                                     // 创建时间
+	UpdatedAt   time.Time      `json:"updated_at"`                                     // 更新时间
+	DeletedAt   gorm.DeletedAt `json:"deleted_at" gorm:"index"`                        // 软删除
+
+	// 关联关系
+	Product Product `json:"product" gorm:"foreignKey:ProductID"`
+	Metric  Metric  `json:"metric" gorm:"foreignKey:MetricID"`
+}
+
+// IsRecentlyFetched 检查是否在指定时间内已经抓取过
+func (r *GitHubRepo) IsRecentlyFetched(duration time.Duration) bool {
+	return time.Since(r.LastFetchAt) < duration
+}
+
+// GetFullName 获取完整的仓库名称
+func (r *GitHubRepo) GetFullName() string {
+	if r.FullName != "" {
+		return r.FullName
+	}
+	return r.Owner + "/" + r.Name
+}
