@@ -13,6 +13,7 @@ func SetupRoutes(r *gin.Engine) {
 	wsHandler := NewWebSocketHandler()
 	githubHandler := NewGitHubHandler()
 	screenEventHandler := NewScreenEventHandler()
+	pinnedProductHandler := NewPinnedProductHandler()
 
 	// 公开路由
 	api := r.Group("/api")
@@ -33,8 +34,16 @@ func SetupRoutes(r *gin.Engine) {
 		authenticated.POST("/products", productHandler.CreateProduct)
 		authenticated.GET("/products", productHandler.GetUserProducts)
 		authenticated.GET("/products/:id", productHandler.GetProduct)
+		authenticated.PUT("/products/:id", productHandler.UpdateProduct)
 		authenticated.POST("/products/:id/members", productHandler.AddMember)
 		authenticated.DELETE("/products/:id/members/:member_id", productHandler.RemoveMember)
+
+		// Pin产品相关
+		authenticated.POST("/products/:id/pin", pinnedProductHandler.PinProduct)
+		authenticated.DELETE("/products/:id/pin", pinnedProductHandler.UnpinProduct)
+		authenticated.GET("/products/:id/pin-status", pinnedProductHandler.CheckPinStatus)
+		authenticated.GET("/pinned-products", pinnedProductHandler.GetPinnedProducts)
+		authenticated.PUT("/pinned-products/order", pinnedProductHandler.UpdatePinnedProductsOrder)
 
 		// 指标相关
 		authenticated.POST("/products/:id/metrics", metricHandler.CreateMetric)

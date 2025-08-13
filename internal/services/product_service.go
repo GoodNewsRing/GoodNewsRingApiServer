@@ -25,6 +25,15 @@ func (s *ProductService) GetProductByID(productID uint) (*models.Product, error)
 	return &product, nil
 }
 
+func (s *ProductService) UpdateProduct(productID uint, name, description, githubRepo string) error {
+	updates := map[string]interface{}{
+		"name":        name,
+		"description": description,
+		"github_repo": githubRepo,
+	}
+	return database.DB.Model(&models.Product{}).Where("id = ?", productID).Updates(updates).Error
+}
+
 func (s *ProductService) GetUserProducts(userID uint) ([]models.Product, error) {
 	var products []models.Product
 	err := database.DB.Preload("Owner").Preload("Members.User").Preload("Metrics").

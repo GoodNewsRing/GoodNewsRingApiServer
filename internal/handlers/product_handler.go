@@ -75,8 +75,8 @@ func (h *ProductHandler) GetProduct(c *gin.Context) {
 	}
 
 	// 检查用户是否有权限访问该产品
-	if !h.productService.IsUserProductMember(uint(productID), userID.(uint)) && 
-	   !h.productService.IsUserProductOwner(uint(productID), userID.(uint)) {
+	if !h.productService.IsUserProductMember(uint(productID), userID.(uint)) &&
+		!h.productService.IsUserProductOwner(uint(productID), userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
 	}
@@ -84,6 +84,52 @@ func (h *ProductHandler) GetProduct(c *gin.Context) {
 	product, err := h.productService.GetProductByID(uint(productID))
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Product not found"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"product": product})
+}
+
+// 更新产品
+func (h *ProductHandler) UpdateProduct(c *gin.Context) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	productID, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid product ID"})
+		return
+	}
+
+	// 检查用户是否是产品所有者
+	if !h.productService.IsUserProductOwner(uint(productID), userID.(uint)) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Only product owner can update product"})
+		return
+	}
+
+	var updateData struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		GithubRepo  string `json:"github_repo"`
+	}
+
+	if err := c.ShouldBindJSON(&updateData); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	if err := h.productService.UpdateProduct(uint(productID), updateData.Name, updateData.Description, updateData.GithubRepo); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update product"})
+		return
+	}
+
+	// 获取更新后的产品信息
+	product, err := h.productService.GetProductByID(uint(productID))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get updated product"})
 		return
 	}
 
@@ -160,4 +206,4 @@ func (h *ProductHandler) RemoveMember(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Member removed successfully"})
-} 
+}
