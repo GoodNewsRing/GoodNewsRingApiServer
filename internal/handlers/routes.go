@@ -75,6 +75,7 @@ func SetupRoutes(r *gin.Engine) {
 		authenticated.PATCH("/alerts/:alert_id/status", metricAlertHandler.ToggleAlertStatus)
 		authenticated.POST("/alerts/:alert_id/test", metricAlertHandler.TestAlert)
 		authenticated.GET("/builtin-audios", metricAlertHandler.GetBuiltinAudios)
+		authenticated.GET("/voice-types", metricAlertHandler.GetBuiltinVoiceTypes)
 		authenticated.GET("/speech-templates", metricAlertHandler.GetDefaultSpeechTemplates)
 
 		// GitHub相关

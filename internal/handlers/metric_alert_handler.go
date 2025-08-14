@@ -275,6 +275,12 @@ func (h *MetricAlertHandler) GetBuiltinAudios(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"audios": audios})
 }
 
+// GetBuiltinVoiceTypes 获取内置语音类型列表
+func (h *MetricAlertHandler) GetBuiltinVoiceTypes(c *gin.Context) {
+	voiceTypes := h.alertService.GetBuiltinVoiceTypes()
+	c.JSON(http.StatusOK, gin.H{"voice_types": voiceTypes})
+}
+
 // GetDefaultSpeechTemplates 获取默认语音模板
 func (h *MetricAlertHandler) GetDefaultSpeechTemplates(c *gin.Context) {
 	templates := h.alertService.GetDefaultSpeechTemplates()

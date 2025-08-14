@@ -89,6 +89,11 @@ func (s *MetricAlertService) GetBuiltinAudios() []models.BuiltinAudio {
 	return models.GetBuiltinAudios()
 }
 
+// GetBuiltinVoiceTypes 获取内置语音类型列表
+func (s *MetricAlertService) GetBuiltinVoiceTypes() []models.VoiceType {
+	return models.GetBuiltinVoiceTypes()
+}
+
 // GetDefaultSpeechTemplates 获取默认语音模板
 func (s *MetricAlertService) GetDefaultSpeechTemplates() []string {
 	return models.GetDefaultSpeechTemplates()
