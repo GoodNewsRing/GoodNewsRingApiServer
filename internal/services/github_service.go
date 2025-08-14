@@ -3,6 +3,7 @@ package services
 import (
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
@@ -35,6 +36,12 @@ func (s *GitHubService) FetchRepoInfo(repoURL string) (*models.GitHubRepo, error
 	// 检查缓存，如果1分钟内有抓取过，则直接返回缓存数据
 	var existingRepo models.GitHubRepo
 	if err := database.DB.Where("full_name = ?", fullName).First(&existingRepo).Error; err == nil {
+		// 如果仓库被标记为404且应该跳过抓取，直接返回错误
+		if existingRepo.ShouldSkipFetch() {
+			log.Printf("跳过404仓库的抓取: %s (404次数: %d)", fullName, existingRepo.NotFoundCount)
+			return nil, fmt.Errorf("仓库不存在或无法访问: %s", fullName)
+		}
+
 		if existingRepo.IsRecentlyFetched(1 * time.Minute) {
 			log.Printf("使用缓存的仓库信息: %s (上次抓取: %v)", fullName, existingRepo.LastFetchAt)
 			return &existingRepo, nil
@@ -45,6 +52,24 @@ func (s *GitHubService) FetchRepoInfo(repoURL string) (*models.GitHubRepo, error
 	log.Printf("从GitHub API获取仓库信息: %s", fullName)
 	stats, err := s.client.GetRepoStats(owner, repoName)
 	if err != nil {
+		// 检查是否是404错误
+		if strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "Not Found") {
+			// 标记仓库为404
+			if existingRepo.ID != 0 {
+				existingRepo.MarkAsNotFound()
+				database.DB.Save(&existingRepo)
+			} else {
+				// 创建新的404记录
+				notFoundRepo := models.GitHubRepo{
+					Owner:    owner,
+					Name:     repoName,
+					FullName: fullName,
+				}
+				notFoundRepo.MarkAsNotFound()
+				database.DB.Create(&notFoundRepo)
+			}
+			log.Printf("仓库不存在，标记为404: %s", fullName)
+		}
 		return nil, fmt.Errorf("获取GitHub仓库信息失败: %v", err)
 	}
 
@@ -57,7 +82,10 @@ func (s *GitHubService) FetchRepoInfo(repoURL string) (*models.GitHubRepo, error
 		repo.ID = existingRepo.ID
 		repo.FetchCount = existingRepo.FetchCount + 1
 		repo.LastFetchAt = time.Now()
-		
+
+		// 标记仓库为可访问状态（清除404标记）
+		repo.MarkAsFound()
+
 		if err := database.DB.Save(&repo).Error; err != nil {
 			return nil, fmt.Errorf("更新仓库信息失败: %v", err)
 		}
@@ -66,7 +94,10 @@ func (s *GitHubService) FetchRepoInfo(repoURL string) (*models.GitHubRepo, error
 		// 创建新记录
 		repo.FetchCount = 1
 		repo.LastFetchAt = time.Now()
-		
+
+		// 标记仓库为可访问状态
+		repo.MarkAsFound()
+
 		if err := database.DB.Create(&repo).Error; err != nil {
 			return nil, fmt.Errorf("保存仓库信息失败: %v", err)
 		}
@@ -157,28 +188,28 @@ func (s *GitHubService) GetRepoByFullName(fullName string) (*models.GitHubRepo, 
 func (s *GitHubService) GetRepoHistory(repoID uint, days int) ([]models.GitHubRepoHistory, error) {
 	var history []models.GitHubRepoHistory
 	startDate := time.Now().AddDate(0, 0, -days)
-	
+
 	err := database.DB.Where("repo_id = ? AND created_at >= ?", repoID, startDate).
 		Order("created_at ASC").
 		Find(&history).Error
-	
+
 	return history, err
 }
 
 // GetRepoChanges 获取仓库指标变化
 func (s *GitHubService) GetRepoChanges(repoID uint) (*models.GitHubRepoHistory, *models.GitHubRepoHistory, error) {
 	var history []models.GitHubRepoHistory
-	
+
 	// 获取最近两次记录
 	err := database.DB.Where("repo_id = ?", repoID).
 		Order("created_at DESC").
 		Limit(2).
 		Find(&history).Error
-	
+
 	if err != nil {
 		return nil, nil, err
 	}
-	
+
 	if len(history) < 2 {
 		// 如果只有一条记录，返回当前记录和nil
 		if len(history) == 1 {
@@ -186,7 +217,7 @@ func (s *GitHubService) GetRepoChanges(repoID uint) (*models.GitHubRepoHistory, 
 		}
 		return nil, nil, fmt.Errorf("没有足够的历史记录")
 	}
-	
+
 	// 返回最新记录和前一条记录
 	return &history[0], &history[1], nil
 }
@@ -195,7 +226,7 @@ func (s *GitHubService) GetRepoChanges(repoID uint) (*models.GitHubRepoHistory, 
 func (s *GitHubService) BatchFetchRepos(repoURLs []string) ([]*models.GitHubRepo, []error) {
 	var repos []*models.GitHubRepo
 	var errors []error
-	
+
 	for _, repoURL := range repoURLs {
 		repo, err := s.FetchRepoInfo(repoURL)
 		if err != nil {
@@ -203,11 +234,11 @@ func (s *GitHubService) BatchFetchRepos(repoURLs []string) ([]*models.GitHubRepo
 			continue
 		}
 		repos = append(repos, repo)
-		
+
 		// 添加延迟以避免过快请求
 		time.Sleep(100 * time.Millisecond)
 	}
-	
+
 	return repos, errors
 }
 
@@ -241,7 +272,7 @@ func (s *GitHubService) RefreshRepoInfo(repoURL string) (*models.GitHubRepo, err
 		// 创建新记录
 		repo.FetchCount = 1
 	}
-	
+
 	repo.LastFetchAt = time.Now()
 
 	// 保存到数据库

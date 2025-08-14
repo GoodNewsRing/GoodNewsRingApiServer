@@ -11,11 +11,13 @@ import (
 
 type ProductHandler struct {
 	productService *services.ProductService
+	metricService  *services.MetricService
 }
 
 func NewProductHandler() *ProductHandler {
 	return &ProductHandler{
 		productService: services.NewProductService(),
+		metricService:  services.NewMetricService(),
 	}
 }
 
@@ -38,6 +40,14 @@ func (h *ProductHandler) CreateProduct(c *gin.Context) {
 	if err := h.productService.CreateProduct(&product); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create product"})
 		return
+	}
+
+	// 如果配置了GitHub仓库，自动创建GitHub相关指标
+	if product.GithubRepo != "" {
+		if err := h.createGitHubMetrics(&product); err != nil {
+			// 记录错误但不影响产品创建
+			// TODO: 可以考虑添加日志记录
+		}
 	}
 
 	c.JSON(http.StatusCreated, gin.H{"product": product})
@@ -236,4 +246,59 @@ func (h *ProductHandler) DeleteProduct(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Product deleted successfully"})
+}
+
+// createGitHubMetrics 为产品自动创建GitHub相关指标
+func (h *ProductHandler) createGitHubMetrics(product *models.Product) error {
+	// 定义GitHub相关指标
+	githubMetrics := []struct {
+		Name        string
+		Type        string
+		Unit        string
+		Description string
+	}{
+		{
+			Name:        "GitHub Stars",
+			Type:        "github_star",
+			Unit:        "个",
+			Description: "GitHub仓库的Star数量",
+		},
+		{
+			Name:        "GitHub Forks",
+			Type:        "github_fork",
+			Unit:        "个",
+			Description: "GitHub仓库的Fork数量",
+		},
+		{
+			Name:        "GitHub Issues",
+			Type:        "github_issue",
+			Unit:        "个",
+			Description: "GitHub仓库的开放Issue数量",
+		},
+		{
+			Name:        "GitHub Pull Requests",
+			Type:        "github_pr",
+			Unit:        "个",
+			Description: "GitHub仓库的开放Pull Request数量",
+		},
+	}
+
+	// 为每个指标创建记录
+	for _, metricDef := range githubMetrics {
+		metric := models.Metric{
+			ProductID:   product.ID,
+			Name:        metricDef.Name,
+			Type:        metricDef.Type,
+			Unit:        metricDef.Unit,
+			Description: metricDef.Description,
+			Enabled:     true,
+			Config:      product.GithubRepo, // 将GitHub仓库URL存储在Config字段中
+		}
+
+		if err := h.metricService.CreateMetric(&metric); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
