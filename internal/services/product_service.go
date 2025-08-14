@@ -143,3 +143,40 @@ func (s *ProductService) GetUserRecentProducts(userID uint, limit int) ([]models
 		Find(&products).Error
 	return products, err
 }
+
+// DeleteProduct 删除产品（软删除）
+func (s *ProductService) DeleteProduct(productID uint) error {
+	// 使用事务来确保数据一致性
+	tx := database.DB.Begin()
+	defer func() {
+		if r := recover(); r != nil {
+			tx.Rollback()
+		}
+	}()
+
+	// 软删除产品相关的指标
+	if err := tx.Where("product_id = ?", productID).Delete(&models.Metric{}).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	// 软删除产品成员关系
+	if err := tx.Where("product_id = ?", productID).Delete(&models.ProductMember{}).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	// 删除固定产品关系
+	if err := tx.Where("product_id = ?", productID).Delete(&models.PinnedProduct{}).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	// 软删除产品本身
+	if err := tx.Delete(&models.Product{}, productID).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	return tx.Commit().Error
+}

@@ -208,3 +208,32 @@ func (h *ProductHandler) RemoveMember(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{"message": "Member removed successfully"})
 }
+
+// 删除产品
+func (h *ProductHandler) DeleteProduct(c *gin.Context) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	productID, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid product ID"})
+		return
+	}
+
+	// 检查用户是否是产品所有者
+	if !h.productService.IsUserProductOwner(uint(productID), userID.(uint)) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Only product owner can delete product"})
+		return
+	}
+
+	// 删除产品
+	if err := h.productService.DeleteProduct(uint(productID)); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete product"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Product deleted successfully"})
+}

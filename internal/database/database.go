@@ -62,6 +62,7 @@ func InitDB() {
 		&models.ProductMember{},
 		&models.Metric{},
 		&models.MetricReport{},
+		&models.MetricAlert{},
 		&models.GitHubRepo{},
 		&models.GitHubRepoHistory{},
 		&models.ScreenEvent{},

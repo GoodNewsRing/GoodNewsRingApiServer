@@ -10,6 +10,7 @@ func SetupRoutes(r *gin.Engine) {
 	userHandler := NewUserHandler()
 	productHandler := NewProductHandler()
 	metricHandler := NewMetricHandler()
+	metricAlertHandler := NewMetricAlertHandler()
 	wsHandler := NewWebSocketHandler()
 	githubHandler := NewGitHubHandler()
 	screenEventHandler := NewScreenEventHandler()
@@ -21,6 +22,9 @@ func SetupRoutes(r *gin.Engine) {
 	{
 		// GitHub OAuth
 		api.GET("/auth/github/callback", userHandler.GitHubCallback)
+
+		// 大屏监控数据（公开访问）
+		api.GET("/products/:id/dashboard-metrics", metricHandler.GetProductDashboardMetrics)
 	}
 
 	// 需要JWT认证的路由
@@ -39,6 +43,7 @@ func SetupRoutes(r *gin.Engine) {
 		authenticated.GET("/products", productHandler.GetUserProducts)
 		authenticated.GET("/products/:id", productHandler.GetProduct)
 		authenticated.PUT("/products/:id", productHandler.UpdateProduct)
+		authenticated.DELETE("/products/:id", productHandler.DeleteProduct)
 		authenticated.POST("/products/:id/members", productHandler.AddMember)
 		authenticated.DELETE("/products/:id/members/:member_id", productHandler.RemoveMember)
 
@@ -52,9 +57,25 @@ func SetupRoutes(r *gin.Engine) {
 		// 指标相关
 		authenticated.POST("/products/:id/metrics", metricHandler.CreateMetric)
 		authenticated.GET("/products/:id/metrics", metricHandler.GetProductMetrics)
+		authenticated.GET("/metrics/:metric_id", metricHandler.GetMetric)
+		authenticated.PUT("/metrics/:metric_id", metricHandler.UpdateMetric)
+		authenticated.DELETE("/metrics/:metric_id", metricHandler.DeleteMetric)
+		authenticated.PATCH("/metrics/:metric_id/status", metricHandler.ToggleMetricStatus)
 		authenticated.POST("/metrics/:metric_id/report", metricHandler.ReportMetric)
+		authenticated.POST("/metrics/:metric_id/sync-github", metricHandler.SyncGitHubData)
 		authenticated.GET("/metrics/:metric_id/history", metricHandler.GetMetricHistory)
 		authenticated.GET("/products/:id/metrics/history", metricHandler.GetProductMetricsHistory)
+
+		// 提醒配置相关
+		authenticated.POST("/metrics/:metric_id/alerts", metricAlertHandler.CreateAlert)
+		authenticated.GET("/metrics/:metric_id/alerts", metricAlertHandler.GetMetricAlerts)
+		authenticated.GET("/alerts/:alert_id", metricAlertHandler.GetAlert)
+		authenticated.PUT("/alerts/:alert_id", metricAlertHandler.UpdateAlert)
+		authenticated.DELETE("/alerts/:alert_id", metricAlertHandler.DeleteAlert)
+		authenticated.PATCH("/alerts/:alert_id/status", metricAlertHandler.ToggleAlertStatus)
+		authenticated.POST("/alerts/:alert_id/test", metricAlertHandler.TestAlert)
+		authenticated.GET("/builtin-audios", metricAlertHandler.GetBuiltinAudios)
+		authenticated.GET("/speech-templates", metricAlertHandler.GetDefaultSpeechTemplates)
 
 		// GitHub相关
 		authenticated.POST("/github/fetch", githubHandler.FetchRepoInfo)

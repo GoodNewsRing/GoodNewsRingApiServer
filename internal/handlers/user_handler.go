@@ -70,7 +70,7 @@ func (h *UserHandler) GetCurrentUser(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"user": user})
 }
 
-// 续期API Token
+// 重新生成API Token
 func (h *UserHandler) RenewApiToken(c *gin.Context) {
 	userID, exists := c.Get("user_id")
 	if !exists {
@@ -80,7 +80,7 @@ func (h *UserHandler) RenewApiToken(c *gin.Context) {
 
 	newToken, err := h.userService.RenewApiToken(userID.(uint))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to renew API token"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to regenerate API token"})
 		return
 	}
 

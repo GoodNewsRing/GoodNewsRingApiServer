@@ -36,11 +36,11 @@ func (s *UserService) CreateUserFromGitHub(githubUser *github.GitHubUser) (*mode
 
 	// 创建新用户
 	user := &models.User{
-		Username:  githubUser.Login,
-		Email:     githubUser.Email,
-		Avatar:    githubUser.AvatarURL,
-		GithubID:  fmt.Sprintf("%d", githubUser.ID),
-		ApiToken:  apiToken,
+		Username: githubUser.Login,
+		Email:    githubUser.Email,
+		Avatar:   githubUser.AvatarURL,
+		GithubID: fmt.Sprintf("%d", githubUser.ID),
+		ApiToken: apiToken,
 	}
 
 	if err := database.DB.Create(user).Error; err != nil {
@@ -66,6 +66,7 @@ func (s *UserService) GetUserByApiToken(apiToken string) (*models.User, error) {
 	return &user, nil
 }
 
+// RenewApiToken 重新生成API Token（生成全新的Token）
 func (s *UserService) RenewApiToken(userID uint) (string, error) {
 	apiToken, err := generateApiToken()
 	if err != nil {
@@ -85,4 +86,4 @@ func generateApiToken() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(bytes), nil
-} 
+}

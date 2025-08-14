@@ -31,6 +31,35 @@ func (s *MetricService) GetProductMetrics(productID uint) ([]models.Metric, erro
 	return metrics, err
 }
 
+// GetProductMetricsWithLatestData 获取产品指标及其最新数据
+func (s *MetricService) GetProductMetricsWithLatestData(productID uint) ([]models.Metric, error) {
+	var metrics []models.Metric
+
+	// 获取产品的所有启用的指标
+	err := database.DB.Where("product_id = ? AND enabled = ?", productID, true).Find(&metrics).Error
+	if err != nil {
+		return nil, err
+	}
+
+	// 为每个指标获取最新的报告数据
+	for i := range metrics {
+		var latestReport models.MetricReport
+		err := database.DB.Where("metric_id = ?", metrics[i].ID).
+			Order("created_at DESC").
+			First(&latestReport).Error
+
+		if err == nil {
+			// 如果找到了最新报告，将其添加到Reports中
+			metrics[i].Reports = []models.MetricReport{latestReport}
+		} else {
+			// 如果没有找到报告，Reports为空
+			metrics[i].Reports = []models.MetricReport{}
+		}
+	}
+
+	return metrics, nil
+}
+
 func (s *MetricService) ReportMetric(report *models.MetricReport) error {
 	// 获取上一次的报告来计算变化量
 	var lastReport models.MetricReport
@@ -76,6 +105,21 @@ func (s *MetricService) GetProductMetricsHistory(productID uint, days int) (map[
 	}
 
 	return history, nil
+}
+
+// UpdateMetric 更新指标信息
+func (s *MetricService) UpdateMetric(metricID uint, metric *models.Metric) error {
+	return database.DB.Model(&models.Metric{}).Where("id = ?", metricID).Updates(metric).Error
+}
+
+// DeleteMetric 删除指标（软删除）
+func (s *MetricService) DeleteMetric(metricID uint) error {
+	return database.DB.Delete(&models.Metric{}, metricID).Error
+}
+
+// ToggleMetricStatus 切换指标状态（启用/禁用）
+func (s *MetricService) ToggleMetricStatus(metricID uint, enabled bool) error {
+	return database.DB.Model(&models.Metric{}).Where("id = ?", metricID).Update("enabled", enabled).Error
 }
 
 // GetUserActiveMetricsCount 获取用户的活跃指标数量（有数据上报的指标）
