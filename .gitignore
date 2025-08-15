@@ -133,3 +133,5 @@ site/
 *.zip
 *.tar.gz
 *.rar
+goodnewsring-api
+integration_check
