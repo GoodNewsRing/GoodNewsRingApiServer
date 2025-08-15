@@ -16,6 +16,9 @@ func SetupRoutes(r *gin.Engine) {
 	screenEventHandler := NewScreenEventHandler()
 	pinnedProductHandler := NewPinnedProductHandler()
 	dashboardHandler := NewDashboardHandler()
+	apiTokenHandler := NewApiTokenHandler()
+	adminHandler := NewAdminHandler()
+	scheduledTaskHandler := NewScheduledTaskHandler()
 
 	// 公开路由
 	api := r.Group("/api")
@@ -34,6 +37,15 @@ func SetupRoutes(r *gin.Engine) {
 		// 用户相关
 		authenticated.GET("/user", userHandler.GetCurrentUser)
 		authenticated.POST("/user/renew-token", userHandler.RenewApiToken)
+
+		// API Token管理
+		authenticated.GET("/api-tokens", apiTokenHandler.GetUserTokens)
+		authenticated.POST("/api-tokens/user", apiTokenHandler.CreateUserToken)
+		authenticated.POST("/api-tokens/product/:product_id", apiTokenHandler.CreateProductToken)
+		authenticated.POST("/api-tokens/metric/:metric_id", apiTokenHandler.CreateMetricToken)
+		authenticated.POST("/api-tokens/:token_id/renew", apiTokenHandler.RenewToken)
+		authenticated.POST("/api-tokens/:token_id/deactivate", apiTokenHandler.DeactivateToken)
+		authenticated.DELETE("/api-tokens/:token_id", apiTokenHandler.DeleteToken)
 
 		// 仪表板相关
 		authenticated.GET("/dashboard/stats", dashboardHandler.GetDashboardStats)
@@ -100,9 +112,9 @@ func SetupRoutes(r *gin.Engine) {
 		authenticated.POST("/screen-events/products/:product_id/test", screenEventHandler.CreateTestEvent)
 	}
 
-	// API Token认证的路由
+	// API Token认证的路由（支持多级别Token）
 	apiToken := api.Group("/api-token")
-	apiToken.Use(middleware.ApiTokenMiddleware())
+	apiToken.Use(middleware.MultiLevelApiTokenMiddleware())
 	{
 		apiToken.POST("/metrics/:metric_id/report", metricHandler.ReportMetricByApiToken)
 	}
@@ -116,5 +128,23 @@ func SetupRoutes(r *gin.Engine) {
 	{
 		wsApi.POST("/products/:id/simulate", wsHandler.SimulateMetricUpdate)
 		wsApi.GET("/status", wsHandler.GetConnectionStatus)
+	}
+
+	// 管理员路由
+	admin := api.Group("/admin")
+	admin.Use(middleware.AuthMiddleware())
+	admin.Use(middleware.AdminMiddleware())
+	{
+		// 用户管理
+		admin.GET("/users", adminHandler.GetUserList)
+		admin.GET("/users/stats", adminHandler.GetUserStats)
+		admin.POST("/users/:user_id/ban", adminHandler.BanUser)
+		admin.POST("/users/:user_id/unban", adminHandler.UnbanUser)
+		admin.POST("/users/:user_id/set-admin", adminHandler.SetUserAdmin)
+
+		// 定时任务管理
+		admin.GET("/scheduled-tasks", scheduledTaskHandler.GetTaskList)
+		admin.GET("/scheduled-tasks/stats", scheduledTaskHandler.GetTaskStats)
+		admin.GET("/scheduled-tasks/:task_id/logs", scheduledTaskHandler.GetTaskLogs)
 	}
 }

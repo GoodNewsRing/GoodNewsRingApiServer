@@ -67,6 +67,10 @@ func InitDB() {
 		&models.GitHubRepoHistory{},
 		&models.ScreenEvent{},
 		&models.PinnedProduct{},
+		&models.ApiToken{},
+		&models.ApiTokenUsageLog{},
+		&models.ScheduledTask{},
+		&models.ScheduledTaskLog{},
 	)
 	if err != nil {
 		log.Fatal("Failed to migrate database:", err)

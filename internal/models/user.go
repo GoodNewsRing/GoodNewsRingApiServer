@@ -13,6 +13,8 @@ type User struct {
 	Avatar    string         `json:"avatar" gorm:"type:text"`
 	GithubID  string         `json:"github_id" gorm:"type:varchar(255);uniqueIndex"`
 	ApiToken  string         `json:"api_token" gorm:"type:varchar(255);uniqueIndex"`
+	IsAdmin   bool           `json:"is_admin" gorm:"default:false"`  // 是否为管理员
+	IsBanned  bool           `json:"is_banned" gorm:"default:false"` // 是否被封禁
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
 	DeletedAt gorm.DeletedAt `json:"deleted_at" gorm:"index"`

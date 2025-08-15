@@ -12,12 +12,14 @@ import (
 type ProductHandler struct {
 	productService *services.ProductService
 	metricService  *services.MetricService
+	githubService  *services.GitHubService
 }
 
 func NewProductHandler() *ProductHandler {
 	return &ProductHandler{
 		productService: services.NewProductService(),
 		metricService:  services.NewMetricService(),
+		githubService:  services.NewGitHubService(""),
 	}
 }
 
@@ -67,7 +69,38 @@ func (h *ProductHandler) GetUserProducts(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"products": products})
+	// 为每个产品添加GitHub仓库信息
+	productsWithGitHub := make([]map[string]interface{}, len(products))
+	for i, product := range products {
+		productMap := map[string]interface{}{
+			"id":           product.ID,
+			"name":         product.Name,
+			"description":  product.Description,
+			"owner_id":     product.OwnerID,
+			"github_repo":  product.GithubRepo,
+			"homepage_url": product.HomepageURL,
+			"created_at":   product.CreatedAt,
+			"updated_at":   product.UpdatedAt,
+			"owner":        product.Owner,
+			"members":      product.Members,
+			"metrics":      product.Metrics,
+		}
+
+		// 如果有GitHub仓库，获取Star数
+		if product.GithubRepo != "" {
+			if repo, err := h.githubService.FetchRepoInfo(product.GithubRepo); err == nil && repo != nil {
+				productMap["github_stars"] = repo.Stars
+			} else {
+				productMap["github_stars"] = 0
+			}
+		} else {
+			productMap["github_stars"] = 0
+		}
+
+		productsWithGitHub[i] = productMap
+	}
+
+	c.JSON(http.StatusOK, gin.H{"products": productsWithGitHub})
 }
 
 // 获取产品详情

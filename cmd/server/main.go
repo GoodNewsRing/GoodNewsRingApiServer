@@ -8,6 +8,7 @@ import (
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/handlers"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/middleware"
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/services"
 	"github.com/gin-gonic/gin"
 )
 
@@ -17,6 +18,12 @@ func main() {
 
 	// 初始化数据库
 	database.InitDB()
+
+	// 初始化默认定时任务
+	taskService := services.NewScheduledTaskService()
+	if err := taskService.InitializeDefaultTasks(); err != nil {
+		log.Printf("Failed to initialize default tasks: %v", err)
+	}
 
 	// 创建Gin引擎
 	r := gin.Default()
@@ -38,4 +45,4 @@ func main() {
 	if err := r.Run(port); err != nil {
 		log.Fatal("Failed to start server:", err)
 	}
-} 
+}
