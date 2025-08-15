@@ -135,3 +135,5 @@ site/
 *.rar
 goodnewsring-api
 integration_check
+*.db
+goodnewsring.db

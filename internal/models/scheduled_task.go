@@ -19,12 +19,13 @@ const (
 type ScheduledTaskType string
 
 const (
-	TaskTypeGitHubSync    ScheduledTaskType = "github_sync"    // GitHub数据同步
-	TaskTypeMetricReport  ScheduledTaskType = "metric_report"  // 指标数据上报
-	TaskTypeHttpPull      ScheduledTaskType = "http_pull"      // HTTP拉取数据
-	TaskTypeDataCleanup   ScheduledTaskType = "data_cleanup"   // 数据清理
-	TaskTypeSystemMonitor ScheduledTaskType = "system_monitor" // 系统监控
-	TaskTypeCustom        ScheduledTaskType = "custom"         // 自定义任务
+	TaskTypeGitHubSync    ScheduledTaskType = "github_sync"     // GitHub数据同步
+	TaskTypeMetricReport  ScheduledTaskType = "metric_report"   // 指标数据上报
+	TaskTypeHttpPull      ScheduledTaskType = "http_pull"       // HTTP拉取数据（单个指标，已废弃）
+	TaskTypeHttpPullBatch ScheduledTaskType = "http_pull_batch" // HTTP批量拉取数据
+	TaskTypeDataCleanup   ScheduledTaskType = "data_cleanup"    // 数据清理
+	TaskTypeSystemMonitor ScheduledTaskType = "system_monitor"  // 系统监控
+	TaskTypeCustom        ScheduledTaskType = "custom"          // 自定义任务
 )
 
 // ScheduledTask 定时任务模型

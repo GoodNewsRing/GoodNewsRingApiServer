@@ -35,6 +35,8 @@ func (s *TaskExecutorService) ExecuteTask(task *models.ScheduledTask) error {
 		output, err = s.executeGitHubSyncTask(task)
 	case models.TaskTypeHttpPull:
 		output, err = s.executeHttpPullTask(task)
+	case models.TaskTypeHttpPullBatch:
+		output, err = s.executeHttpPullBatchTask(task)
 	case models.TaskTypeDataCleanup:
 		output, err = s.executeDataCleanupTask(task)
 	case models.TaskTypeSystemMonitor:
@@ -190,6 +192,114 @@ func (s *TaskExecutorService) executeHttpPullTask(task *models.ScheduledTask) (s
 	}
 
 	return fmt.Sprintf("HTTP拉取任务完成: 指标ID %d", config.MetricID), nil
+}
+
+// executeHttpPullBatchTask 执行HTTP批量拉取任务
+func (s *TaskExecutorService) executeHttpPullBatchTask(task *models.ScheduledTask) (string, error) {
+	// 解析任务配置
+	var config struct {
+		FrequencyGroup string `json:"frequency_group"` // "high", "medium", "low"
+	}
+	if err := json.Unmarshal([]byte(task.Config), &config); err != nil {
+		return "", fmt.Errorf("解析任务配置失败: %v", err)
+	}
+
+	// 获取所有HTTP Pull类型的指标
+	pullMetrics, err := s.httpPullService.GetHttpPullMetrics()
+	if err != nil {
+		return "", fmt.Errorf("获取HTTP Pull指标失败: %v", err)
+	}
+
+	var processedCount int
+	var successCount int
+	var errorCount int
+	var errors []string
+
+	now := time.Now()
+
+	for _, metric := range pullMetrics {
+		// 解析指标配置
+		var metricConfig struct {
+			Mode         string `json:"mode"`
+			PullInterval string `json:"pullInterval"`
+		}
+		if err := json.Unmarshal([]byte(metric.Config), &metricConfig); err != nil {
+			continue // 跳过配置错误的指标
+		}
+
+		if metricConfig.Mode != "pull" {
+			continue // 跳过非pull模式的指标
+		}
+
+		// 解析拉取间隔
+		interval, err := s.httpPullService.ParsePullInterval(metricConfig.PullInterval)
+		if err != nil {
+			continue // 跳过间隔配置错误的指标
+		}
+
+		// 判断是否属于当前频率组
+		if !s.isMetricInFrequencyGroup(interval, config.FrequencyGroup) {
+			continue
+		}
+
+		// 检查是否需要拉取（基于最后拉取时间和拉取间隔）
+		if !s.shouldPullMetric(&metric, interval, now) {
+			continue
+		}
+
+		processedCount++
+
+		// 拉取指标数据
+		if err := s.httpPullService.PullMetricData(metric.ID); err != nil {
+			errorCount++
+			errors = append(errors, fmt.Sprintf("指标%s(ID:%d): %v", metric.Name, metric.ID, err))
+		} else {
+			successCount++
+			// 更新最后拉取时间
+			metric.LastPullAt = &now
+			database.DB.Save(&metric)
+		}
+	}
+
+	output := fmt.Sprintf("HTTP批量拉取任务完成: 处理 %d 个指标，成功 %d 个，失败 %d 个",
+		processedCount, successCount, errorCount)
+
+	if len(errors) > 0 {
+		output += fmt.Sprintf("\n错误详情: %v", errors)
+		if errorCount > 0 {
+			return output, fmt.Errorf("部分HTTP拉取失败")
+		}
+	}
+
+	return output, nil
+}
+
+// isMetricInFrequencyGroup 判断指标是否属于指定的频率组
+func (s *TaskExecutorService) isMetricInFrequencyGroup(interval time.Duration, frequencyGroup string) bool {
+	switch frequencyGroup {
+	case "high":
+		// 高频：1分钟及以下
+		return interval <= time.Minute
+	case "medium":
+		// 中频：1分钟到1小时之间
+		return interval > time.Minute && interval <= time.Hour
+	case "low":
+		// 低频：1小时以上
+		return interval > time.Hour
+	default:
+		return false
+	}
+}
+
+// shouldPullMetric 判断是否应该拉取指标数据
+func (s *TaskExecutorService) shouldPullMetric(metric *models.Metric, interval time.Duration, now time.Time) bool {
+	// 如果从未拉取过，则需要拉取
+	if metric.LastPullAt == nil {
+		return true
+	}
+
+	// 检查距离上次拉取是否已经超过间隔时间
+	return now.Sub(*metric.LastPullAt) >= interval
 }
 
 // executeDataCleanupTask 执行数据清理任务

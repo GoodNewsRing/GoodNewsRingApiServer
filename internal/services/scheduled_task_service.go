@@ -1,7 +1,6 @@
 package services
 
 import (
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -239,58 +238,47 @@ func (s *ScheduledTaskService) createSystemDefaultTasks() error {
 	return nil
 }
 
-// createHttpPullTasks 为HTTP Pull指标创建定时任务
+// createHttpPullTasks 创建统一的HTTP Pull批量任务
 func (s *ScheduledTaskService) createHttpPullTasks() error {
-	// 获取HTTP Pull服务
-	httpPullService := NewHttpPullService()
-
-	// 获取所有HTTP Pull类型的指标
-	pullMetrics, err := httpPullService.GetHttpPullMetrics()
-	if err != nil {
-		return fmt.Errorf("获取HTTP Pull指标失败: %v", err)
+	// 创建三个频率组的批量任务
+	batchTasks := []models.ScheduledTask{
+		{
+			Name:        "HTTP Pull 批量任务 - 高频",
+			Type:        models.TaskTypeHttpPullBatch,
+			Description: "批量拉取高频HTTP Pull指标数据（1分钟及以下间隔）",
+			CronExpr:    "0 * * * * *", // 每分钟执行一次
+			Status:      models.TaskStatusActive,
+			Config:      `{"frequency_group": "high"}`,
+		},
+		{
+			Name:        "HTTP Pull 批量任务 - 中频",
+			Type:        models.TaskTypeHttpPullBatch,
+			Description: "批量拉取中频HTTP Pull指标数据（1分钟到1小时间隔）",
+			CronExpr:    "0 */5 * * * *", // 每5分钟执行一次
+			Status:      models.TaskStatusActive,
+			Config:      `{"frequency_group": "medium"}`,
+		},
+		{
+			Name:        "HTTP Pull 批量任务 - 低频",
+			Type:        models.TaskTypeHttpPullBatch,
+			Description: "批量拉取低频HTTP Pull指标数据（1小时以上间隔）",
+			CronExpr:    "0 0 * * * *", // 每小时执行一次
+			Status:      models.TaskStatusActive,
+			Config:      `{"frequency_group": "low"}`,
+		},
 	}
 
-	for _, metric := range pullMetrics {
-		// 解析指标配置以获取拉取间隔
-		var config struct {
-			Mode         string `json:"mode"`
-			PullInterval string `json:"pullInterval"`
-		}
-		if err := json.Unmarshal([]byte(metric.Config), &config); err != nil {
-			continue // 跳过配置错误的指标
-		}
-
-		// 解析拉取间隔
-		interval, err := httpPullService.ParsePullInterval(config.PullInterval)
-		if err != nil {
-			continue // 跳过间隔配置错误的指标
-		}
-
-		// 生成cron表达式
-		cronExpr := s.generateCronFromInterval(interval)
-
-		// 生成任务名称
-		taskName := fmt.Sprintf("HTTP Pull - %s", metric.Name)
-
+	for _, task := range batchTasks {
 		// 检查任务是否已存在
 		var existingTask models.ScheduledTask
-		if err := database.DB.Where("name = ? AND type = ?", taskName, models.TaskTypeHttpPull).
+		if err := database.DB.Where("name = ? AND type = ?", task.Name, task.Type).
 			First(&existingTask).Error; err == nil {
 			continue // 任务已存在，跳过
 		}
 
-		// 创建新的HTTP Pull任务
-		task := models.ScheduledTask{
-			Name:        taskName,
-			Type:        models.TaskTypeHttpPull,
-			Description: fmt.Sprintf("定期拉取指标 %s 的HTTP API数据", metric.Name),
-			CronExpr:    cronExpr,
-			Status:      models.TaskStatusActive,
-			Config:      fmt.Sprintf(`{"metric_id": %d}`, metric.ID),
-		}
-
+		// 创建新任务
 		if err := database.DB.Create(&task).Error; err != nil {
-			return fmt.Errorf("创建HTTP Pull任务失败: %v", err)
+			return fmt.Errorf("创建HTTP Pull批量任务失败: %v", err)
 		}
 	}
 

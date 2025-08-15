@@ -1,8 +1,6 @@
 package services
 
 import (
-	"encoding/json"
-	"fmt"
 	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
@@ -21,11 +19,7 @@ func (s *MetricService) CreateMetric(metric *models.Metric) error {
 		return err
 	}
 
-	// 如果是HTTP Pull类型的指标，创建对应的定时任务
-	if err := s.manageHttpPullTask(metric, "create"); err != nil {
-		// 记录错误但不影响指标创建
-		fmt.Printf("创建HTTP Pull任务失败: %v\n", err)
-	}
+	// 注意：HTTP Pull任务现在由统一的批量任务处理，不再为每个指标单独创建任务
 
 	return nil
 }
@@ -139,10 +133,7 @@ func (s *MetricService) UpdateMetric(metricID uint, metric *models.Metric) error
 		return err
 	}
 
-	// 管理HTTP Pull任务
-	if err := s.manageHttpPullTask(&updatedMetric, "update"); err != nil {
-		fmt.Printf("更新HTTP Pull任务失败: %v\n", err)
-	}
+	// 注意：HTTP Pull任务现在由统一的批量任务处理，不再为每个指标单独管理任务
 
 	return nil
 }
@@ -155,10 +146,7 @@ func (s *MetricService) DeleteMetric(metricID uint) error {
 		return err
 	}
 
-	// 删除对应的定时任务
-	if err := s.manageHttpPullTask(&metric, "delete"); err != nil {
-		fmt.Printf("删除HTTP Pull任务失败: %v\n", err)
-	}
+	// 注意：HTTP Pull任务现在由统一的批量任务处理，不再为每个指标单独管理任务
 
 	// 删除指标
 	return database.DB.Delete(&models.Metric{}, metricID).Error
@@ -301,107 +289,5 @@ func (s *MetricService) GetUserRecentReports(userID uint, limit int) ([]models.M
 	return reports, err
 }
 
-// manageHttpPullTask 管理HTTP Pull指标的定时任务
-func (s *MetricService) manageHttpPullTask(metric *models.Metric, action string) error {
-	// 检查是否为HTTP Pull类型的指标
-	if metric.Type != "http_api" {
-		return nil // 不是HTTP API类型，无需处理
-	}
-
-	// 解析配置
-	var config struct {
-		Mode         string `json:"mode"`
-		PullInterval string `json:"pullInterval"`
-	}
-	if err := json.Unmarshal([]byte(metric.Config), &config); err != nil {
-		return nil // 配置错误，跳过
-	}
-
-	if config.Mode != "pull" {
-		return nil // 不是pull模式，无需处理
-	}
-
-	taskName := fmt.Sprintf("HTTP Pull - %s", metric.Name)
-
-	switch action {
-	case "create":
-		return s.createHttpPullTaskForMetric(metric, taskName, config.PullInterval)
-	case "update":
-		return s.updateHttpPullTaskForMetric(metric, taskName, config.PullInterval)
-	case "delete":
-		return s.deleteHttpPullTaskForMetric(taskName)
-	default:
-		return fmt.Errorf("不支持的操作: %s", action)
-	}
-}
-
-// createHttpPullTaskForMetric 为指标创建HTTP Pull任务
-func (s *MetricService) createHttpPullTaskForMetric(metric *models.Metric, taskName, pullInterval string) error {
-	// 检查任务是否已存在
-	var existingTask models.ScheduledTask
-	if err := database.DB.Where("name = ? AND type = ?", taskName, models.TaskTypeHttpPull).
-		First(&existingTask).Error; err == nil {
-		return nil // 任务已存在，跳过
-	}
-
-	// 解析拉取间隔
-	httpPullService := NewHttpPullService()
-	interval, err := httpPullService.ParsePullInterval(pullInterval)
-	if err != nil {
-		return fmt.Errorf("解析拉取间隔失败: %v", err)
-	}
-
-	// 生成cron表达式
-	taskService := NewScheduledTaskService()
-	cronExpr := taskService.generateCronFromInterval(interval)
-
-	// 创建任务
-	task := models.ScheduledTask{
-		Name:        taskName,
-		Type:        models.TaskTypeHttpPull,
-		Description: fmt.Sprintf("定期拉取指标 %s 的HTTP API数据", metric.Name),
-		CronExpr:    cronExpr,
-		Status:      models.TaskStatusActive,
-		Config:      fmt.Sprintf(`{"metric_id": %d}`, metric.ID),
-	}
-
-	return database.DB.Create(&task).Error
-}
-
-// updateHttpPullTaskForMetric 更新指标的HTTP Pull任务
-func (s *MetricService) updateHttpPullTaskForMetric(metric *models.Metric, taskName, pullInterval string) error {
-	// 查找现有任务
-	var existingTask models.ScheduledTask
-	if err := database.DB.Where("name = ? AND type = ?", taskName, models.TaskTypeHttpPull).
-		First(&existingTask).Error; err != nil {
-		// 任务不存在，创建新任务
-		return s.createHttpPullTaskForMetric(metric, taskName, pullInterval)
-	}
-
-	// 解析拉取间隔
-	httpPullService := NewHttpPullService()
-	interval, err := httpPullService.ParsePullInterval(pullInterval)
-	if err != nil {
-		return fmt.Errorf("解析拉取间隔失败: %v", err)
-	}
-
-	// 生成新的cron表达式
-	taskService := NewScheduledTaskService()
-	cronExpr := taskService.generateCronFromInterval(interval)
-
-	// 更新任务
-	updates := map[string]interface{}{
-		"name":        taskName,
-		"description": fmt.Sprintf("定期拉取指标 %s 的HTTP API数据", metric.Name),
-		"cron_expr":   cronExpr,
-		"config":      fmt.Sprintf(`{"metric_id": %d}`, metric.ID),
-	}
-
-	return database.DB.Model(&existingTask).Updates(updates).Error
-}
-
-// deleteHttpPullTaskForMetric 删除指标的HTTP Pull任务
-func (s *MetricService) deleteHttpPullTaskForMetric(taskName string) error {
-	return database.DB.Where("name = ? AND type = ?", taskName, models.TaskTypeHttpPull).
-		Delete(&models.ScheduledTask{}).Error
-}
+// 注意：以下方法已废弃，HTTP Pull任务现在由统一的批量任务处理
+// 保留这些方法的注释以便理解旧的实现方式
