@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
@@ -17,13 +18,30 @@ func NewUserService() *UserService {
 }
 
 func (s *UserService) CreateUserFromGitHub(githubUser *github.GitHubUser) (*models.User, error) {
-	// 检查用户是否已存在
+	githubIDStr := fmt.Sprintf("%d", githubUser.ID)
+	now := time.Now()
+
+	// 首先通过github_id查找用户
 	var existingUser models.User
-	if err := database.DB.Where("github_id = ?", fmt.Sprintf("%d", githubUser.ID)).First(&existingUser).Error; err == nil {
-		// 用户已存在，更新信息
+	if err := database.DB.Where("github_id = ?", githubIDStr).First(&existingUser).Error; err == nil {
+		// 用户已存在，更新信息和最后登录时间
 		existingUser.Username = githubUser.Login
 		existingUser.Email = githubUser.Email
 		existingUser.Avatar = githubUser.AvatarURL
+		existingUser.LastLoginAt = &now
+		database.DB.Save(&existingUser)
+		return &existingUser, nil
+	}
+
+	// 如果通过github_id找不到，尝试通过邮箱或用户名查找
+	// 这是为了处理通过其他方式创建的用户（如管理员命令）
+	if err := database.DB.Where("email = ? OR username = ?", githubUser.Email, githubUser.Login).First(&existingUser).Error; err == nil {
+		// 找到匹配的用户，更新github_id和其他信息以及最后登录时间
+		existingUser.GithubID = githubIDStr
+		existingUser.Username = githubUser.Login
+		existingUser.Email = githubUser.Email
+		existingUser.Avatar = githubUser.AvatarURL
+		existingUser.LastLoginAt = &now
 		database.DB.Save(&existingUser)
 		return &existingUser, nil
 	}
@@ -36,11 +54,12 @@ func (s *UserService) CreateUserFromGitHub(githubUser *github.GitHubUser) (*mode
 
 	// 创建新用户
 	user := &models.User{
-		Username: githubUser.Login,
-		Email:    githubUser.Email,
-		Avatar:   githubUser.AvatarURL,
-		GithubID: fmt.Sprintf("%d", githubUser.ID),
-		ApiToken: apiToken,
+		Username:    githubUser.Login,
+		Email:       githubUser.Email,
+		Avatar:      githubUser.AvatarURL,
+		GithubID:    fmt.Sprintf("%d", githubUser.ID),
+		ApiToken:    apiToken,
+		LastLoginAt: &now,
 	}
 
 	if err := database.DB.Create(user).Error; err != nil {
