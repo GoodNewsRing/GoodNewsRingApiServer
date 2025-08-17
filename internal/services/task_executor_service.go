@@ -31,6 +31,8 @@ func (s *TaskExecutorService) ExecuteTask(task *models.ScheduledTask) error {
 	log.Printf("开始执行任务: %s (ID: %d, Type: %s)", task.Name, task.ID, task.Type)
 
 	switch task.Type {
+	case models.TaskTypeGitHubSync:
+		output, err = s.executeGitHubSyncTask(task)
 	case models.TaskTypeHttpPullBatch:
 		output, err = s.executeHttpPullBatchTask(task)
 	default:
@@ -72,6 +74,100 @@ func (s *TaskExecutorService) ExecuteTask(task *models.ScheduledTask) error {
 	}
 
 	return err
+}
+
+// executeGitHubSyncTask 执行GitHub同步任务
+func (s *TaskExecutorService) executeGitHubSyncTask(task *models.ScheduledTask) (string, error) {
+	// 解析任务配置
+	var config struct {
+		BatchSize int `json:"batch_size"`
+		Timeout   int `json:"timeout"`
+	}
+	if err := json.Unmarshal([]byte(task.Config), &config); err != nil {
+		return "", fmt.Errorf("解析任务配置失败: %v", err)
+	}
+
+	// 获取所有GitHub类型的指标
+	var metrics []models.Metric
+	if err := database.DB.Where("type LIKE ? AND enabled = ?", "github_%", true).Find(&metrics).Error; err != nil {
+		return "", fmt.Errorf("查询GitHub指标失败: %v", err)
+	}
+
+	successCount := 0
+	errorCount := 0
+	var errors []string
+
+	// 按产品分组处理
+	productMetrics := make(map[uint][]models.Metric)
+	for _, metric := range metrics {
+		productMetrics[metric.ProductID] = append(productMetrics[metric.ProductID], metric)
+	}
+
+	// 处理每个产品的GitHub指标
+	for productID, productMetricList := range productMetrics {
+		// 获取产品信息
+		var product models.Product
+		if err := database.DB.First(&product, productID).Error; err != nil {
+			errorCount++
+			errors = append(errors, fmt.Sprintf("获取产品 %d 信息失败: %v", productID, err))
+			continue
+		}
+
+		if product.GithubRepo == "" {
+			continue // 跳过没有GitHub仓库的产品
+		}
+
+		// 同步GitHub数据
+		repo, err := s.githubService.FetchRepoInfo(product.GithubRepo)
+		if err != nil {
+			errorCount++
+			errors = append(errors, fmt.Sprintf("同步GitHub仓库 %s 失败: %v", product.GithubRepo, err))
+			continue
+		}
+
+		// 为每个指标创建报告
+		for _, metric := range productMetricList {
+			var value float64
+			switch metric.Type {
+			case "github_star":
+				value = float64(repo.Stars)
+			case "github_fork":
+				value = float64(repo.Forks)
+			case "github_watch":
+				value = float64(repo.Watchers)
+			case "github_issue":
+				value = float64(repo.Issues)
+			case "github_pr":
+				value = float64(repo.PullReqs)
+			default:
+				continue
+			}
+
+			report := &models.MetricReport{
+				MetricID:  metric.ID,
+				ProductID: metric.ProductID,
+				UserID:    1, // 系统用户ID
+				Value:     value,
+				Message:   "Auto synced from GitHub",
+			}
+
+			metricService := NewMetricService()
+			if err := metricService.ReportMetric(report); err != nil {
+				errorCount++
+				errors = append(errors, fmt.Sprintf("保存指标 %d 数据失败: %v", metric.ID, err))
+			} else {
+				successCount++
+			}
+		}
+	}
+
+	output := fmt.Sprintf("GitHub同步完成: 成功 %d 个，失败 %d 个", successCount, errorCount)
+	if len(errors) > 0 {
+		output += fmt.Sprintf("\n错误详情: %v", errors)
+		return output, fmt.Errorf("部分GitHub同步失败")
+	}
+
+	return output, nil
 }
 
 // executeHttpPullBatchTask 执行HTTP批量拉取任务

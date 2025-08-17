@@ -19,6 +19,7 @@ const (
 type ScheduledTaskType string
 
 const (
+	TaskTypeGitHubSync    ScheduledTaskType = "github_sync"     // GitHub数据同步
 	TaskTypeHttpPullBatch ScheduledTaskType = "http_pull_batch" // HTTP批量拉取数据
 )
 

@@ -226,7 +226,31 @@ func (s *ScheduledTaskService) cleanupLegacyHttpPullTasks() error {
 
 // createSystemDefaultTasks 创建系统级默认任务
 func (s *ScheduledTaskService) createSystemDefaultTasks() error {
-	// 不再创建其他系统任务，只保留HTTP Pull批量任务
+	defaultTasks := []models.ScheduledTask{
+		{
+			Name:        "GitHub数据同步",
+			Type:        models.TaskTypeGitHubSync,
+			Description: "定期同步GitHub仓库的star、fork等数据",
+			CronExpr:    "0 */30 * * * *", // 每30分钟执行一次
+			Status:      models.TaskStatusActive,
+			Config:      `{"batch_size": 10, "timeout": 300}`,
+		},
+	}
+
+	for _, task := range defaultTasks {
+		// 检查任务是否已存在
+		var existingTask models.ScheduledTask
+		if err := database.DB.Where("name = ? AND type = ?", task.Name, task.Type).
+			First(&existingTask).Error; err == nil {
+			continue // 任务已存在，跳过
+		}
+
+		// 创建新任务
+		if err := database.DB.Create(&task).Error; err != nil {
+			return fmt.Errorf("创建默认任务失败: %v", err)
+		}
+	}
+
 	return nil
 }
 
