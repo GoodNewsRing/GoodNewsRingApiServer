@@ -25,6 +25,14 @@ func main() {
 		log.Printf("Failed to initialize default tasks: %v", err)
 	}
 
+	// 启动定时任务调度器
+	scheduler := services.NewTaskSchedulerService()
+	if err := scheduler.Start(); err != nil {
+		log.Printf("Failed to start task scheduler: %v", err)
+	} else {
+		log.Println("Task scheduler started successfully")
+	}
+
 	// 创建Gin引擎
 	r := gin.Default()
 
@@ -33,6 +41,43 @@ func main() {
 
 	// 设置路由
 	handlers.SetupRoutes(r)
+
+	// 静态文件服务（前端页面）
+	r.Static("/static", "./static")
+	r.Static("/assets", "./static/assets") // 添加assets目录的静态文件服务
+	r.StaticFile("/favicon.ico", "./static/favicon.ico")
+	r.StaticFile("/logo.png", "./static/logo.png") // 添加logo文件
+
+	// 前端路由处理（SPA支持）
+	r.NoRoute(func(c *gin.Context) {
+		path := c.Request.URL.Path
+		// 如果是API请求，返回404
+		if (len(path) >= 4 && path[:4] == "/api") || (len(path) >= 3 && path[:3] == "/ws") {
+			c.JSON(404, gin.H{"error": "Not found"})
+			return
+		}
+		// 如果是静态资源文件（js, css, 图片等），返回404而不是index.html
+		if len(path) > 3 {
+			// 检查文件扩展名
+			if (len(path) >= 3 && path[len(path)-3:] == ".js") ||
+				(len(path) >= 4 && path[len(path)-4:] == ".css") ||
+				(len(path) >= 4 && path[len(path)-4:] == ".png") ||
+				(len(path) >= 4 && path[len(path)-4:] == ".jpg") ||
+				(len(path) >= 5 && path[len(path)-5:] == ".jpeg") ||
+				(len(path) >= 4 && path[len(path)-4:] == ".gif") ||
+				(len(path) >= 4 && path[len(path)-4:] == ".ico") ||
+				(len(path) >= 4 && path[len(path)-4:] == ".svg") ||
+				(len(path) >= 5 && path[len(path)-5:] == ".woff") ||
+				(len(path) >= 6 && path[len(path)-6:] == ".woff2") ||
+				(len(path) >= 4 && path[len(path)-4:] == ".ttf") ||
+				(len(path) >= 4 && path[len(path)-4:] == ".eot") {
+				c.Status(404)
+				return
+			}
+		}
+		// 否则返回前端页面
+		c.File("./static/index.html")
+	})
 
 	// 健康检查端点
 	r.GET("/health", func(c *gin.Context) {
