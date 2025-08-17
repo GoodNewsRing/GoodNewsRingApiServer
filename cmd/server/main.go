@@ -33,6 +33,9 @@ func main() {
 		log.Println("Task scheduler started successfully")
 	}
 
+	// 设置全局调度器实例
+	services.SetGlobalScheduler(scheduler)
+
 	// 创建Gin引擎
 	r := gin.Default()
 

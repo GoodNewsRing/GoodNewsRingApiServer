@@ -38,6 +38,27 @@ func (h *ScheduledTaskHandler) GetTaskList(c *gin.Context) {
 	})
 }
 
+// GetTaskByID 获取单个任务详情
+func (h *ScheduledTaskHandler) GetTaskByID(c *gin.Context) {
+	taskIDStr := c.Param("task_id")
+	taskID, err := strconv.ParseUint(taskIDStr, 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "任务ID格式错误"})
+		return
+	}
+
+	task, err := h.taskService.GetTaskByID(uint(taskID))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    task,
+	})
+}
+
 // GetTaskStats 获取任务统计信息
 func (h *ScheduledTaskHandler) GetTaskStats(c *gin.Context) {
 	stats, err := h.taskService.GetTaskStats()
@@ -73,5 +94,54 @@ func (h *ScheduledTaskHandler) GetTaskLogs(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data":    response,
+	})
+}
+
+// UpdateTaskCron 更新任务的cron表达式
+func (h *ScheduledTaskHandler) UpdateTaskCron(c *gin.Context) {
+	taskIDStr := c.Param("task_id")
+	taskID, err := strconv.ParseUint(taskIDStr, 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "任务ID格式错误"})
+		return
+	}
+
+	var req struct {
+		CronExpr string `json:"cron_expr" binding:"required"`
+	}
+
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "参数错误: " + err.Error()})
+		return
+	}
+
+	if err := h.taskService.UpdateTaskCron(uint(taskID), req.CronExpr); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "任务执行周期更新成功",
+	})
+}
+
+// DeleteTask 删除任务
+func (h *ScheduledTaskHandler) DeleteTask(c *gin.Context) {
+	taskIDStr := c.Param("task_id")
+	taskID, err := strconv.ParseUint(taskIDStr, 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "任务ID格式错误"})
+		return
+	}
+
+	if err := h.taskService.DeleteTask(uint(taskID)); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "任务删除成功",
 	})
 }

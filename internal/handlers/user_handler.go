@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"os"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/services"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/pkg/auth"
@@ -49,8 +50,12 @@ func (h *UserHandler) GitHubCallback(c *gin.Context) {
 	}
 
 	// 重定向到前端并携带token
-	frontendURL := "http://localhost:58307/login?token=" + token
-	c.Redirect(http.StatusFound, frontendURL)
+	frontendURL := os.Getenv("FRONTEND_URL")
+	if frontendURL == "" {
+		frontendURL = "http://localhost:58307" // 开发环境默认值
+	}
+	redirectURL := frontendURL + "/login?token=" + token
+	c.Redirect(http.StatusFound, redirectURL)
 }
 
 // 获取当前用户信息

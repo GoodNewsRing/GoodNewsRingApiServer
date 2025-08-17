@@ -25,12 +25,12 @@ func NewHttpPullService() *HttpPullService {
 
 // HttpPullConfig HTTP拉取配置
 type HttpPullConfig struct {
-	Mode               string `json:"mode"`                 // "pull"
-	ApiUrl             string `json:"apiUrl"`               // API地址
-	ResponseValuePath  string `json:"responseValuePath"`    // 响应值路径，如 "value" 或 "data.value"
-	PullInterval       string `json:"pullInterval"`         // 拉取间隔，如 "5hour", "30min"
-	Headers            map[string]string `json:"headers"`   // 请求头
-	AuthToken          string `json:"authToken"`            // 认证令牌
+	Mode              string            `json:"mode"`              // "pull"
+	ApiUrl            string            `json:"apiUrl"`            // API地址
+	ResponseValuePath string            `json:"responseValuePath"` // 响应值路径，如 "value" 或 "data.value"
+	PullInterval      string            `json:"pullInterval"`      // 拉取间隔，如 "5hour", "30min"
+	Headers           map[string]string `json:"headers"`           // 请求头
+	AuthToken         string            `json:"authToken"`         // 认证令牌
 }
 
 // PullMetricData 拉取指标数据
@@ -94,6 +94,7 @@ func (s *HttpPullService) fetchDataFromAPI(config HttpPullConfig) (float64, erro
 
 	// 设置请求头
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "GoodNewsRing-HttpPull/1.0")
 	if config.AuthToken != "" {
 		req.Header.Set("Authorization", "Bearer "+config.AuthToken)
 	}
@@ -101,8 +102,17 @@ func (s *HttpPullService) fetchDataFromAPI(config HttpPullConfig) (float64, erro
 		req.Header.Set(key, value)
 	}
 
+	// 创建带超时的客户端
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{
+			MaxIdleConns:        100,
+			MaxIdleConnsPerHost: 10,
+			IdleConnTimeout:     90 * time.Second,
+		},
+	}
+
 	// 发送请求
-	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("发送HTTP请求失败: %v", err)
@@ -111,7 +121,9 @@ func (s *HttpPullService) fetchDataFromAPI(config HttpPullConfig) (float64, erro
 
 	// 检查响应状态
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("API返回错误状态: %d", resp.StatusCode)
+		// 读取错误响应体以获取更多信息
+		body, _ := io.ReadAll(resp.Body)
+		return 0, fmt.Errorf("API返回错误状态: %d, 响应: %s", resp.StatusCode, string(body))
 	}
 
 	// 读取响应体
@@ -120,16 +132,21 @@ func (s *HttpPullService) fetchDataFromAPI(config HttpPullConfig) (float64, erro
 		return 0, fmt.Errorf("读取响应体失败: %v", err)
 	}
 
+	// 检查响应体是否为空
+	if len(body) == 0 {
+		return 0, fmt.Errorf("API返回空响应")
+	}
+
 	// 解析JSON响应
 	var responseData interface{}
 	if err := json.Unmarshal(body, &responseData); err != nil {
-		return 0, fmt.Errorf("解析JSON响应失败: %v", err)
+		return 0, fmt.Errorf("解析JSON响应失败: %v, 响应内容: %s", err, string(body))
 	}
 
 	// 根据路径提取值
 	value, err := s.extractValueFromResponse(responseData, config.ResponseValuePath)
 	if err != nil {
-		return 0, fmt.Errorf("提取响应值失败: %v", err)
+		return 0, fmt.Errorf("提取响应值失败: %v, 响应数据: %v", err, responseData)
 	}
 
 	return value, nil
@@ -178,7 +195,7 @@ func (s *HttpPullService) extractValueFromResponse(data interface{}, path string
 // GetHttpPullMetrics 获取所有HTTP Pull类型的指标
 func (s *HttpPullService) GetHttpPullMetrics() ([]models.Metric, error) {
 	var metrics []models.Metric
-	
+
 	// 查询所有启用的http_api类型指标
 	if err := database.DB.Where("type = ? AND enabled = ?", "http_api", true).Find(&metrics).Error; err != nil {
 		return nil, fmt.Errorf("查询HTTP Pull指标失败: %v", err)

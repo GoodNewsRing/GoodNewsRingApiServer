@@ -60,7 +60,7 @@ func (s *AdminService) GetUserList(req UserListRequest) (*UserListResponse, erro
 		query = query.Where("is_banned = ?", false)
 	case "banned":
 		query = query.Where("is_banned = ?", true)
-	// "all" 或其他值不添加过滤条件
+		// "all" 或其他值不添加过滤条件
 	}
 
 	// 获取总数
@@ -146,6 +146,25 @@ func (s *AdminService) SetUserAdmin(userID uint, isAdmin bool) error {
 	if err := database.DB.First(&user, userID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errors.New("用户不存在")
+		}
+		return fmt.Errorf("查询用户失败: %v", err)
+	}
+
+	// 更新管理员状态
+	if err := database.DB.Model(&user).Update("is_admin", isAdmin).Error; err != nil {
+		return fmt.Errorf("设置管理员权限失败: %v", err)
+	}
+
+	return nil
+}
+
+// SetUserAdminByEmail 通过邮箱设置用户管理员权限
+func (s *AdminService) SetUserAdminByEmail(email string, isAdmin bool) error {
+	// 查找用户
+	var user models.User
+	if err := database.DB.Where("email = ?", email).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("邮箱为 %s 的用户不存在", email)
 		}
 		return fmt.Errorf("查询用户失败: %v", err)
 	}

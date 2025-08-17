@@ -17,6 +17,24 @@ type TaskSchedulerService struct {
 	running  bool
 }
 
+// 全局调度器实例
+var globalScheduler *TaskSchedulerService
+var globalSchedulerMutex sync.RWMutex
+
+// SetGlobalScheduler 设置全局调度器实例
+func SetGlobalScheduler(scheduler *TaskSchedulerService) {
+	globalSchedulerMutex.Lock()
+	defer globalSchedulerMutex.Unlock()
+	globalScheduler = scheduler
+}
+
+// GetGlobalScheduler 获取全局调度器实例
+func GetGlobalScheduler() *TaskSchedulerService {
+	globalSchedulerMutex.RLock()
+	defer globalSchedulerMutex.RUnlock()
+	return globalScheduler
+}
+
 func NewTaskSchedulerService() *TaskSchedulerService {
 	// 创建支持秒级精度的cron调度器
 	c := cron.New(cron.WithSeconds())

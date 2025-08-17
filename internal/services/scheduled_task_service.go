@@ -2,10 +2,13 @@ package services
 
 import (
 	"fmt"
+	"log"
+	"strings"
 	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
+	"github.com/robfig/cron/v3"
 )
 
 type ScheduledTaskService struct{}
@@ -135,6 +138,15 @@ func (s *ScheduledTaskService) GetTaskStats() (map[string]interface{}, error) {
 	}, nil
 }
 
+// GetTaskByID 获取单个任务详情
+func (s *ScheduledTaskService) GetTaskByID(taskID uint) (*models.ScheduledTask, error) {
+	var task models.ScheduledTask
+	if err := database.DB.First(&task, taskID).Error; err != nil {
+		return nil, fmt.Errorf("任务不存在: %v", err)
+	}
+	return &task, nil
+}
+
 // GetTaskLogs 获取任务执行日志
 func (s *ScheduledTaskService) GetTaskLogs(taskID uint, page, pageSize int) (map[string]interface{}, error) {
 	if page <= 0 {
@@ -179,6 +191,11 @@ func (s *ScheduledTaskService) GetTaskLogs(taskID uint, page, pageSize int) (map
 
 // InitializeDefaultTasks 初始化默认任务
 func (s *ScheduledTaskService) InitializeDefaultTasks() error {
+	// 清理旧的单个指标任务
+	if err := s.cleanupLegacyHttpPullTasks(); err != nil {
+		return fmt.Errorf("清理旧的HTTP Pull任务失败: %v", err)
+	}
+
 	// 创建系统级默认任务
 	if err := s.createSystemDefaultTasks(); err != nil {
 		return fmt.Errorf("创建系统默认任务失败: %v", err)
@@ -192,94 +209,49 @@ func (s *ScheduledTaskService) InitializeDefaultTasks() error {
 	return nil
 }
 
-// createSystemDefaultTasks 创建系统级默认任务
-func (s *ScheduledTaskService) createSystemDefaultTasks() error {
-	defaultTasks := []models.ScheduledTask{
-		{
-			Name:        "GitHub数据同步",
-			Type:        models.TaskTypeGitHubSync,
-			Description: "定期同步GitHub仓库的star、fork等数据",
-			CronExpr:    "0 */30 * * * *", // 每30分钟执行一次
-			Status:      models.TaskStatusActive,
-			Config:      `{"batch_size": 10, "timeout": 300}`,
-		},
-		{
-			Name:        "数据清理",
-			Type:        models.TaskTypeDataCleanup,
-			Description: "清理过期的事件数据和日志",
-			CronExpr:    "0 0 2 * * *", // 每天凌晨2点执行
-			Status:      models.TaskStatusActive,
-			Config:      `{"retention_days": 30}`,
-		},
-		{
-			Name:        "系统监控",
-			Type:        models.TaskTypeSystemMonitor,
-			Description: "监控系统资源使用情况",
-			CronExpr:    "0 */5 * * * *", // 每5分钟执行一次
-			Status:      models.TaskStatusActive,
-			Config:      `{"check_memory": true, "check_disk": true}`,
-		},
+// cleanupLegacyHttpPullTasks 清理旧的单个指标HTTP Pull任务和其他不需要的任务
+func (s *ScheduledTaskService) cleanupLegacyHttpPullTasks() error {
+	// 删除所有非HTTP Pull批量任务类型的任务
+	result := database.DB.Where("type != ?", models.TaskTypeHttpPullBatch).Delete(&models.ScheduledTask{})
+	if result.Error != nil {
+		return fmt.Errorf("删除旧任务失败: %v", result.Error)
 	}
 
-	for _, task := range defaultTasks {
-		// 检查任务是否已存在
-		var existingTask models.ScheduledTask
-		if err := database.DB.Where("name = ? AND type = ?", task.Name, task.Type).
-			First(&existingTask).Error; err == nil {
-			continue // 任务已存在，跳过
-		}
-
-		// 创建新任务
-		if err := database.DB.Create(&task).Error; err != nil {
-			return fmt.Errorf("创建默认任务失败: %v", err)
-		}
+	if result.RowsAffected > 0 {
+		fmt.Printf("已清理 %d 个旧任务\n", result.RowsAffected)
 	}
 
 	return nil
 }
 
+// createSystemDefaultTasks 创建系统级默认任务
+func (s *ScheduledTaskService) createSystemDefaultTasks() error {
+	// 不再创建其他系统任务，只保留HTTP Pull批量任务
+	return nil
+}
+
 // createHttpPullTasks 创建统一的HTTP Pull批量任务
 func (s *ScheduledTaskService) createHttpPullTasks() error {
-	// 创建三个频率组的批量任务
-	batchTasks := []models.ScheduledTask{
-		{
-			Name:        "HTTP Pull 批量任务 - 高频",
-			Type:        models.TaskTypeHttpPullBatch,
-			Description: "批量拉取高频HTTP Pull指标数据（1分钟及以下间隔）",
-			CronExpr:    "0 * * * * *", // 每分钟执行一次
-			Status:      models.TaskStatusActive,
-			Config:      `{"frequency_group": "high"}`,
-		},
-		{
-			Name:        "HTTP Pull 批量任务 - 中频",
-			Type:        models.TaskTypeHttpPullBatch,
-			Description: "批量拉取中频HTTP Pull指标数据（1分钟到1小时间隔）",
-			CronExpr:    "0 */5 * * * *", // 每5分钟执行一次
-			Status:      models.TaskStatusActive,
-			Config:      `{"frequency_group": "medium"}`,
-		},
-		{
-			Name:        "HTTP Pull 批量任务 - 低频",
-			Type:        models.TaskTypeHttpPullBatch,
-			Description: "批量拉取低频HTTP Pull指标数据（1小时以上间隔）",
-			CronExpr:    "0 0 * * * *", // 每小时执行一次
-			Status:      models.TaskStatusActive,
-			Config:      `{"frequency_group": "low"}`,
-		},
+	// 只创建一个HTTP Pull批量任务
+	task := models.ScheduledTask{
+		Name:        "HTTP Pull 批量任务",
+		Type:        models.TaskTypeHttpPullBatch,
+		Description: "批量拉取所有HTTP Pull指标数据",
+		CronExpr:    "0 */5 * * * *", // 每5分钟执行一次
+		Status:      models.TaskStatusActive,
+		Config:      `{"max_concurrency": 10, "timeout": 300}`,
 	}
 
-	for _, task := range batchTasks {
-		// 检查任务是否已存在
-		var existingTask models.ScheduledTask
-		if err := database.DB.Where("name = ? AND type = ?", task.Name, task.Type).
-			First(&existingTask).Error; err == nil {
-			continue // 任务已存在，跳过
-		}
+	// 检查任务是否已存在
+	var existingTask models.ScheduledTask
+	if err := database.DB.Where("name = ? AND type = ?", task.Name, task.Type).
+		First(&existingTask).Error; err == nil {
+		return nil // 任务已存在，跳过
+	}
 
-		// 创建新任务
-		if err := database.DB.Create(&task).Error; err != nil {
-			return fmt.Errorf("创建HTTP Pull批量任务失败: %v", err)
-		}
+	// 创建新任务
+	if err := database.DB.Create(&task).Error; err != nil {
+		return fmt.Errorf("创建HTTP Pull批量任务失败: %v", err)
 	}
 
 	return nil
@@ -300,4 +272,100 @@ func (s *ScheduledTaskService) generateCronFromInterval(interval time.Duration) 
 		hours := int(interval.Hours())
 		return fmt.Sprintf("0 0 */%d * * *", hours)
 	}
+}
+
+// UpdateTaskCron 更新任务的cron表达式
+func (s *ScheduledTaskService) UpdateTaskCron(taskID uint, cronExpr string) error {
+	// 验证cron表达式格式
+	if err := s.validateCronExpression(cronExpr); err != nil {
+		return fmt.Errorf("cron表达式格式错误: %v", err)
+	}
+
+	// 查找任务
+	var task models.ScheduledTask
+	if err := database.DB.First(&task, taskID).Error; err != nil {
+		return fmt.Errorf("任务不存在: %v", err)
+	}
+
+	// 更新cron表达式
+	task.CronExpr = cronExpr
+
+	// 计算下次执行时间
+	parser := cron.NewParser(cron.Second | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+	if schedule, err := parser.Parse(cronExpr); err == nil {
+		nextRun := schedule.Next(time.Now())
+		task.NextRunAt = &nextRun
+	}
+
+	// 保存到数据库
+	if err := database.DB.Save(&task).Error; err != nil {
+		return fmt.Errorf("更新任务失败: %v", err)
+	}
+
+	// 重新加载调度器中的任务
+	if err := s.reloadScheduler(); err != nil {
+		log.Printf("重新加载调度器失败: %v", err)
+		// 不返回错误，因为数据库已经更新成功
+	}
+
+	return nil
+}
+
+// validateCronExpression 验证cron表达式格式
+func (s *ScheduledTaskService) validateCronExpression(cronExpr string) error {
+	// 检查是否是6段式（包含秒）
+	parts := strings.Fields(cronExpr)
+	if len(parts) != 6 {
+		return fmt.Errorf("cron表达式必须包含6个字段（秒 分 时 日 月 周）")
+	}
+
+	// 使用支持秒的cron解析器验证表达式
+	parser := cron.NewParser(cron.Second | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+	_, err := parser.Parse(cronExpr)
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// DeleteTask 删除任务
+func (s *ScheduledTaskService) DeleteTask(taskID uint) error {
+	// 检查任务是否存在
+	var task models.ScheduledTask
+	if err := database.DB.First(&task, taskID).Error; err != nil {
+		return fmt.Errorf("任务不存在")
+	}
+
+	// 软删除任务
+	if err := database.DB.Delete(&task).Error; err != nil {
+		return fmt.Errorf("删除任务失败: %v", err)
+	}
+
+	// 重新加载调度器以移除已删除的任务
+	if err := s.reloadScheduler(); err != nil {
+		log.Printf("删除任务后重新加载调度器失败: %v", err)
+		// 不返回错误，因为任务已经删除成功
+	}
+
+	log.Printf("任务 %d (%s) 删除成功", task.ID, task.Name)
+	return nil
+}
+
+// reloadScheduler 重新加载调度器
+func (s *ScheduledTaskService) reloadScheduler() error {
+	// 获取全局调度器实例
+	scheduler := GetGlobalScheduler()
+	if scheduler == nil {
+		log.Println("全局调度器实例不存在，跳过重新加载")
+		return nil
+	}
+
+	// 调用调度器的重新加载方法
+	if err := scheduler.ReloadTasks(); err != nil {
+		return fmt.Errorf("重新加载调度器失败: %v", err)
+	}
+
+	log.Println("定时任务调度器重新加载成功")
+	return nil
 }

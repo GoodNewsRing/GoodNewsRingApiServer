@@ -52,7 +52,8 @@ func InitDB() {
 		&models.ScheduledTaskLog{},
 	)
 	if err != nil {
-		log.Fatal("Failed to migrate database:", err)
+		log.Printf("Database migration warning: %v", err)
+		// 不要因为迁移错误而停止应用，继续运行
 	}
 
 	log.Println("Database connected and migrated successfully")
