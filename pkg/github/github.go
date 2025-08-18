@@ -298,7 +298,11 @@ func (c *GitHubClient) makeRequest(method, url string) (*http.Response, error) {
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
 	req.Header.Set("User-Agent", "GoodNewsRing/1.0")
 
-	// 如果有token，添加认证头
+	// 如果有token，添加认证头；如果没有token，使用无认证方式访问
+	// GitHub API支持无认证访问公开仓库，只是速率限制更严格：
+	// - 无认证：60次请求/小时
+	// - 有认证：5000次请求/小时
+	// 这样设计可以让用户在没有配置GitHub Token时也能使用基本功能
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
@@ -430,6 +434,12 @@ func (c *GitHubClient) GetRepoStats(owner, repo string) (map[string]any, error) 
 	}
 	if archived, ok := repoInfo["archived"]; ok {
 		stats["archived"] = archived
+	}
+	if createdAt, ok := repoInfo["created_at"]; ok {
+		stats["created_at"] = createdAt
+	}
+	if updatedAt, ok := repoInfo["updated_at"]; ok {
+		stats["updated_at"] = updatedAt
 	}
 
 	// 获取issues数量

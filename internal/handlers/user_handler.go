@@ -52,7 +52,12 @@ func (h *UserHandler) GitHubCallback(c *gin.Context) {
 	// 重定向到前端并携带token
 	frontendURL := os.Getenv("FRONTEND_URL")
 	if frontendURL == "" {
-		frontendURL = "http://localhost:58307" // 开发环境默认值
+		// 根据请求的Host动态确定前端URL
+		if c.Request.Host == "api.goodnewsring.online" || c.Request.Host == "goodnewsring.online" {
+			frontendURL = "https://goodnewsring.online"
+		} else {
+			frontendURL = "http://localhost:58307" // 开发环境默认值
+		}
 	}
 	redirectURL := frontendURL + "/login?token=" + token
 	c.Redirect(http.StatusFound, redirectURL)

@@ -145,3 +145,23 @@ func (h *ScheduledTaskHandler) DeleteTask(c *gin.Context) {
 		"message": "任务删除成功",
 	})
 }
+
+// ClearTaskLogs 清空任务日志
+func (h *ScheduledTaskHandler) ClearTaskLogs(c *gin.Context) {
+	taskIDStr := c.Param("task_id")
+	taskID, err := strconv.ParseUint(taskIDStr, 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "任务ID格式错误"})
+		return
+	}
+
+	if err := h.taskService.ClearTaskLogs(uint(taskID)); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "任务日志清空成功",
+	})
+}

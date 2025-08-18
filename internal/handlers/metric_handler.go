@@ -353,7 +353,20 @@ func (h *MetricHandler) GetProductMetricsHistory(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"history": history})
+	// 转换数据格式为前端期望的格式
+	var historyData []map[string]interface{}
+	for metricID, reports := range history {
+		for _, report := range reports {
+			historyData = append(historyData, map[string]interface{}{
+				"metric_id": metricID,
+				"date":      report.CreatedAt.Format("2006-01-02"),
+				"value":     report.Value,
+				"change":    report.Change,
+			})
+		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{"history": historyData})
 }
 
 // 获取单个指标详情
@@ -560,8 +573,8 @@ func (h *MetricHandler) SyncGitHubData(c *gin.Context) {
 		return
 	}
 
-	// 从GitHub获取仓库信息
-	repo, err := h.githubService.FetchRepoInfo(metric.Config)
+	// 从GitHub获取仓库信息，使用产品owner的GitHub API Token
+	repo, err := h.githubService.FetchRepoInfoWithUserToken(metric.Config, metric.ProductID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch GitHub data: " + err.Error()})
 		return

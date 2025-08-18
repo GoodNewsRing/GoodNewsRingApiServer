@@ -13,6 +13,7 @@ func SetupRoutes(r *gin.Engine) {
 	metricAlertHandler := NewMetricAlertHandler()
 	wsHandler := NewWebSocketHandler()
 	githubHandler := NewGitHubHandler()
+	githubApiTokenHandler := NewGitHubApiTokenHandler()
 	screenEventHandler := NewScreenEventHandler()
 	pinnedProductHandler := NewPinnedProductHandler()
 	dashboardHandler := NewDashboardHandler()
@@ -98,6 +99,15 @@ func SetupRoutes(r *gin.Engine) {
 		authenticated.GET("/github/repos/by-id/:repo_id/history", githubHandler.GetRepoHistory)
 		authenticated.POST("/github/trigger-update", githubHandler.TriggerRepoUpdate)
 
+		// GitHub API Token管理
+		authenticated.GET("/github-api-tokens", githubApiTokenHandler.GetTokens)
+		authenticated.POST("/github-api-tokens", githubApiTokenHandler.CreateToken)
+		authenticated.PUT("/github-api-tokens/:id", githubApiTokenHandler.UpdateToken)
+		authenticated.DELETE("/github-api-tokens/:id", githubApiTokenHandler.DeleteToken)
+		authenticated.POST("/github-api-tokens/:id/test", githubApiTokenHandler.TestToken)
+		authenticated.GET("/github-api-tokens/:id/logs", githubApiTokenHandler.GetTokenUsageLogs)
+		authenticated.GET("/github-api-tokens/active", githubApiTokenHandler.GetActiveTokens)
+
 		// 大屏事件相关
 		authenticated.GET("/screen-events/products/:product_id/unread", screenEventHandler.GetUnreadEvents)
 		authenticated.GET("/screen-events/products/:product_id/recent", screenEventHandler.GetRecentEvents)
@@ -149,5 +159,6 @@ func SetupRoutes(r *gin.Engine) {
 		admin.GET("/scheduled-tasks/:task_id/logs", scheduledTaskHandler.GetTaskLogs)
 		admin.PUT("/scheduled-tasks/:task_id/cron", scheduledTaskHandler.UpdateTaskCron)
 		admin.DELETE("/scheduled-tasks/:task_id", scheduledTaskHandler.DeleteTask)
+		admin.DELETE("/scheduled-tasks/:task_id/logs", scheduledTaskHandler.ClearTaskLogs)
 	}
 }

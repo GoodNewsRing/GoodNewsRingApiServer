@@ -158,6 +158,20 @@ func (s *GitHubService) convertStatsToRepo(owner, repoName, fullName string, sta
 		repo.IsArchived = archived
 	}
 
+	// 处理创建时间
+	if createdAtStr, ok := stats["created_at"].(string); ok {
+		if createdAt, err := time.Parse(time.RFC3339, createdAtStr); err == nil {
+			repo.CreatedAt = createdAt
+		}
+	}
+
+	// 处理更新时间
+	if updatedAtStr, ok := stats["updated_at"].(string); ok {
+		if updatedAt, err := time.Parse(time.RFC3339, updatedAtStr); err == nil {
+			repo.UpdatedAt = updatedAt
+		}
+	}
+
 	return repo
 }
 
@@ -292,4 +306,119 @@ func (s *GitHubService) RefreshRepoInfo(repoURL string) (*models.GitHubRepo, err
 	}
 
 	return &repo, nil
+}
+
+// FetchRepoInfoWithUserToken 使用产品owner的GitHub API Token抓取仓库信息
+// 设计说明：GitHub API支持无认证访问，只是有更严格的速率限制（每小时60次请求 vs 5000次）
+// 因此，即使没有配置GitHub Token，我们也应该尝试访问GitHub API，而不是直接放弃
+// 这样可以提供更好的用户体验，用户不需要强制配置GitHub Token就能使用基本功能
+func (s *GitHubService) FetchRepoInfoWithUserToken(repoURL string, productID uint) (*models.GitHubRepo, error) {
+	// 获取产品信息
+	var product models.Product
+	if err := database.DB.Preload("Owner").First(&product, productID).Error; err != nil {
+		return nil, fmt.Errorf("获取产品信息失败: %v", err)
+	}
+
+	// 获取产品owner的GitHub API Token
+	tokenService := NewGitHubApiTokenService()
+	userToken, err := tokenService.GetRandomActiveToken(product.OwnerID)
+	if err != nil {
+		// 如果没有用户Token，使用无认证方式访问GitHub API
+		// GitHub API支持无认证访问，只是速率限制更严格（60次/小时 vs 5000次/小时）
+		log.Printf("产品 %d 的owner没有可用的GitHub API Token，使用无认证方式访问GitHub API: %v", productID, err)
+
+		// 创建无Token的GitHub服务来访问公开API
+		noTokenService := NewGitHubService("")
+		return noTokenService.FetchRepoInfo(repoURL)
+	}
+
+	// 解密Token
+	decryptedToken, err := tokenService.GetDecryptedToken(userToken.ID)
+	if err != nil {
+		// 如果Token解密失败，使用无认证方式访问GitHub API
+		log.Printf("解密GitHub API Token失败，使用无认证方式访问GitHub API: %v", err)
+
+		// 创建无Token的GitHub服务来访问公开API
+		noTokenService := NewGitHubService("")
+		return noTokenService.FetchRepoInfo(repoURL)
+	}
+
+	// 使用用户Token创建新的GitHub服务
+	userGitHubService := NewGitHubService(decryptedToken)
+
+	// 记录Token使用
+	startTime := time.Now()
+	repo, err := userGitHubService.FetchRepoInfo(repoURL)
+	responseTime := int(time.Since(startTime).Milliseconds())
+
+	// 记录使用日志
+	success := err == nil
+	errorMsg := ""
+	if err != nil {
+		errorMsg = err.Error()
+	}
+
+	// 更新Token使用信息
+	if repo != nil && userGitHubService.client != nil {
+		// 这里需要从GitHub客户端获取速率限制信息
+		// 暂时使用默认值，后续可以改进
+		tokenService.MarkTokenUsed(userToken.ID, 0, 0, nil)
+	}
+
+	// 记录使用日志
+	tokenService.logTokenUsage(userToken.ID, product.OwnerID, "fetch_repo", repoURL, success, errorMsg, 0, 0, responseTime)
+
+	return repo, err
+}
+
+// RefreshRepoInfoWithUserToken 使用产品owner的GitHub API Token强制刷新仓库信息
+func (s *GitHubService) RefreshRepoInfoWithUserToken(repoURL string, productID uint) (*models.GitHubRepo, error) {
+	// 获取产品信息
+	var product models.Product
+	if err := database.DB.Preload("Owner").First(&product, productID).Error; err != nil {
+		return nil, fmt.Errorf("获取产品信息失败: %v", err)
+	}
+
+	// 获取产品owner的GitHub API Token
+	tokenService := NewGitHubApiTokenService()
+	userToken, err := tokenService.GetRandomActiveToken(product.OwnerID)
+	if err != nil {
+		// 如果没有用户Token，使用默认的服务
+		log.Printf("产品 %d 的owner没有可用的GitHub API Token，使用默认Token: %v", productID, err)
+		return s.RefreshRepoInfo(repoURL)
+	}
+
+	// 解密Token
+	decryptedToken, err := tokenService.GetDecryptedToken(userToken.ID)
+	if err != nil {
+		log.Printf("解密GitHub API Token失败: %v", err)
+		return s.RefreshRepoInfo(repoURL)
+	}
+
+	// 使用用户Token创建新的GitHub服务
+	userGitHubService := NewGitHubService(decryptedToken)
+
+	// 记录Token使用
+	startTime := time.Now()
+	repo, err := userGitHubService.RefreshRepoInfo(repoURL)
+	responseTime := int(time.Since(startTime).Milliseconds())
+
+	// 记录使用日志
+	success := err == nil
+	errorMsg := ""
+	if err != nil {
+		errorMsg = err.Error()
+	}
+
+	// 更新Token使用信息
+	if repo != nil && userGitHubService.client != nil {
+		// 这里需要从GitHub客户端获取速率限制信息
+		// 暂时使用默认值，后续可以改进
+		tokenService.MarkTokenUsed(userToken.ID, 0, 0, nil)
+	}
+
+	// 记录使用日志
+	tokenService.logTokenUsage(userToken.ID, product.OwnerID, "refresh_repo", repoURL, success, errorMsg, 0, 0, responseTime)
+
+	return repo, err
 }

@@ -119,7 +119,8 @@ func (s *TaskSchedulerService) addTaskToCron(task models.ScheduledTask) error {
 	}
 
 	// 更新下次执行时间
-	schedule, err := cron.ParseStandard(task.CronExpr)
+	parser := cron.NewParser(cron.Second | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+	schedule, err := parser.Parse(task.CronExpr)
 	if err == nil {
 		nextRun := schedule.Next(time.Now())
 		task.NextRunAt = &nextRun

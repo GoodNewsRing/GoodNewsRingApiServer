@@ -18,6 +18,7 @@ type Config struct {
 	JWTExpireHours int
 	GithubClientID string
 	GithubSecret   string
+	GithubAPIToken string
 	ServerPort     int
 	CorsOrigin     string
 	AudioFilesPath string
@@ -41,6 +42,7 @@ func LoadConfig() {
 		JWTExpireHours: getEnvAsInt("JWT_EXPIRE_HOURS", 24),
 		GithubClientID: getEnv("GITHUB_CLIENT_ID", ""),
 		GithubSecret:   getEnv("GITHUB_CLIENT_SECRET", ""),
+		GithubAPIToken: getEnv("GITHUB_API_TOKEN", ""),
 		ServerPort:     getEnvAsInt("SERVER_PORT", 58306),
 		CorsOrigin:     getEnv("CORS_ORIGIN", "http://localhost:58307"),
 		AudioFilesPath: getEnv("AUDIO_FILES_PATH", "./audio"),
@@ -61,4 +63,4 @@ func getEnvAsInt(key string, defaultValue int) int {
 		}
 	}
 	return defaultValue
-} 
+}

@@ -34,7 +34,7 @@ type ScheduledTask struct {
 	Config       string              `json:"config" gorm:"type:text"`                           // 任务配置（JSON格式）
 	LastRunAt    *time.Time          `json:"last_run_at,omitempty" gorm:"default:null"`         // 最后执行时间
 	NextRunAt    *time.Time          `json:"next_run_at,omitempty" gorm:"default:null"`         // 下次执行时间
-	RunCount     int64               `json:"run_count" gorm:"default:0"`                        // 执行次数
+	RunCount     int64               `json:"total_executions" gorm:"default:0"`                 // 执行次数
 	SuccessCount int64               `json:"success_count" gorm:"default:0"`                    // 成功次数
 	ErrorCount   int64               `json:"error_count" gorm:"default:0"`                      // 错误次数
 	LastError    string              `json:"last_error,omitempty" gorm:"type:text"`             // 最后错误信息

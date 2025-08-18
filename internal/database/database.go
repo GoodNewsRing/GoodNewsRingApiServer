@@ -48,12 +48,35 @@ func InitDB() {
 		&models.PinnedProduct{},
 		&models.ApiToken{},
 		&models.ApiTokenUsageLog{},
+		&models.GitHubApiToken{},
+		&models.GitHubApiTokenUsageLog{},
 		&models.ScheduledTask{},
 		&models.ScheduledTaskLog{},
 	)
 	if err != nil {
 		log.Printf("Database migration warning: %v", err)
 		// 不要因为迁移错误而停止应用，继续运行
+	}
+
+	// 强制创建GitHub API Token相关表
+	if !DB.Migrator().HasTable(&models.GitHubApiToken{}) {
+		log.Println("Creating github_api_tokens table...")
+		err = DB.Migrator().CreateTable(&models.GitHubApiToken{})
+		if err != nil {
+			log.Printf("Failed to create github_api_tokens table: %v", err)
+		} else {
+			log.Println("github_api_tokens table created successfully")
+		}
+	}
+
+	if !DB.Migrator().HasTable(&models.GitHubApiTokenUsageLog{}) {
+		log.Println("Creating github_api_token_usage_logs table...")
+		err = DB.Migrator().CreateTable(&models.GitHubApiTokenUsageLog{})
+		if err != nil {
+			log.Printf("Failed to create github_api_token_usage_logs table: %v", err)
+		} else {
+			log.Println("github_api_token_usage_logs table created successfully")
+		}
 	}
 
 	log.Println("Database connected and migrated successfully")

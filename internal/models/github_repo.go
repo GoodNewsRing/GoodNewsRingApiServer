@@ -31,10 +31,15 @@ type GitHubRepo struct {
 	FetchCount    int            `json:"fetch_count" gorm:"default:0"`                   // 抓取次数
 
 	// 404检查相关字段
-	IsNotFound    bool      `json:"is_not_found" gorm:"default:false"` // 是否404
-	NotFoundAt    time.Time `json:"not_found_at"`                      // 404发现时间
-	NotFoundCount int       `json:"not_found_count" gorm:"default:0"`  // 404次数
-	LastCheckAt   time.Time `json:"last_check_at"`                     // 最后检查时间
+	IsNotFound    bool       `json:"is_not_found" gorm:"default:false"` // 是否404
+	NotFoundAt    *time.Time `json:"not_found_at"`                      // 404发现时间
+	NotFoundCount int        `json:"not_found_count" gorm:"default:0"`  // 404次数
+	LastCheckAt   *time.Time `json:"last_check_at"`                     // 最后检查时间
+}
+
+// TableName 指定表名
+func (GitHubRepo) TableName() string {
+	return "github_repos"
 }
 
 // GitHubRepoHistory GitHub仓库历史数据表，用于记录指标变化
@@ -52,6 +57,11 @@ type GitHubRepoHistory struct {
 
 	// 关联关系
 	Repo GitHubRepo `json:"repo" gorm:"foreignKey:RepoID"`
+}
+
+// TableName 指定表名
+func (GitHubRepoHistory) TableName() string {
+	return "github_repo_histories"
 }
 
 // ScreenEvent 大屏事件表，用于存储需要在大屏上显示的事件
@@ -76,6 +86,11 @@ type ScreenEvent struct {
 	Metric  Metric  `json:"metric" gorm:"foreignKey:MetricID"`
 }
 
+// TableName 指定表名
+func (ScreenEvent) TableName() string {
+	return "screen_events"
+}
+
 // IsRecentlyFetched 检查是否在指定时间内已经抓取过
 func (r *GitHubRepo) IsRecentlyFetched(duration time.Duration) bool {
 	return time.Since(r.LastFetchAt) < duration
@@ -96,7 +111,7 @@ func (r *GitHubRepo) ShouldSkipFetch() bool {
 	}
 
 	// 如果404次数超过3次，且最后检查时间在1小时内，则跳过
-	if r.NotFoundCount >= 3 && time.Since(r.LastCheckAt) < time.Hour {
+	if r.NotFoundCount >= 3 && r.LastCheckAt != nil && time.Since(*r.LastCheckAt) < time.Hour {
 		return true
 	}
 
@@ -106,14 +121,18 @@ func (r *GitHubRepo) ShouldSkipFetch() bool {
 // MarkAsNotFound 标记仓库为404状态
 func (r *GitHubRepo) MarkAsNotFound() {
 	r.IsNotFound = true
-	r.NotFoundAt = time.Now()
+	now := time.Now()
+	r.NotFoundAt = &now
 	r.NotFoundCount++
-	r.LastCheckAt = time.Now()
+	r.LastCheckAt = &now
 }
 
 // MarkAsFound 标记仓库为可访问状态
 func (r *GitHubRepo) MarkAsFound() {
 	r.IsNotFound = false
 	r.NotFoundCount = 0
-	r.LastCheckAt = time.Now()
+	now := time.Now()
+	r.LastCheckAt = &now
+	// 清除NotFoundAt字段，设置为nil
+	r.NotFoundAt = nil
 }

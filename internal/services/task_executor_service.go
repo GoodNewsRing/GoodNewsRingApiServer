@@ -118,7 +118,7 @@ func (s *TaskExecutorService) executeGitHubSyncTask(task *models.ScheduledTask) 
 		}
 
 		// 同步GitHub数据
-		repo, err := s.githubService.FetchRepoInfo(product.GithubRepo)
+		repo, err := s.githubService.FetchRepoInfoWithUserToken(product.GithubRepo, productID)
 		if err != nil {
 			errorCount++
 			errors = append(errors, fmt.Sprintf("同步GitHub仓库 %s 失败: %v", product.GithubRepo, err))

@@ -393,3 +393,21 @@ func (s *ScheduledTaskService) reloadScheduler() error {
 	log.Println("定时任务调度器重新加载成功")
 	return nil
 }
+
+// ClearTaskLogs 清空任务日志
+func (s *ScheduledTaskService) ClearTaskLogs(taskID uint) error {
+	// 检查任务是否存在
+	var task models.ScheduledTask
+	if err := database.DB.First(&task, taskID).Error; err != nil {
+		return fmt.Errorf("任务不存在")
+	}
+
+	// 删除该任务的所有日志
+	result := database.DB.Where("task_id = ?", taskID).Delete(&models.ScheduledTaskLog{})
+	if result.Error != nil {
+		return fmt.Errorf("清空任务日志失败: %v", result.Error)
+	}
+
+	log.Printf("任务 %d (%s) 的日志已清空，共删除 %d 条记录", task.ID, task.Name, result.RowsAffected)
+	return nil
+}
