@@ -74,7 +74,7 @@ type ScreenEvent struct {
 	Message   string         `json:"message" gorm:"type:text"`                     // 事件消息
 	OldValue  float64        `json:"old_value"`                                    // 变化前的值
 	NewValue  float64        `json:"new_value"`                                    // 变化后的值
-	Change    float64        `json:"change"`                                       // 变化量
+	Change    float64        `json:"change" gorm:"column:change_value"`            // 变化量
 	IsRead    bool           `json:"is_read" gorm:"default:false"`                 // 是否已读
 	AudioFile string         `json:"audio_file" gorm:"type:varchar(500)"`          // 音频文件路径
 	CreatedAt time.Time      `json:"created_at"`                                   // 创建时间

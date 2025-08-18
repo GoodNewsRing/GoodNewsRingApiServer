@@ -47,6 +47,12 @@ func (h *ProductHandler) CreateProduct(c *gin.Context) {
 		return
 	}
 
+	// 自动将创建者添加为团队成员
+	if err := h.productService.AddProductMember(product.ID, userID.(uint), "owner"); err != nil {
+		// 记录错误但不影响产品创建
+		// TODO: 可以考虑添加日志记录
+	}
+
 	// 如果配置了GitHub仓库，自动创建GitHub相关指标
 	if product.GithubRepo != "" {
 		if err := h.createGitHubMetrics(&product); err != nil {

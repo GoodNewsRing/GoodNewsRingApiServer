@@ -180,3 +180,13 @@ func (s *ProductService) DeleteProduct(productID uint) error {
 
 	return tx.Commit().Error
 }
+
+// AddProductMember 添加产品成员
+func (s *ProductService) AddProductMember(productID uint, userID uint, role string) error {
+	member := &models.ProductMember{
+		ProductID: productID,
+		UserID:    userID,
+		Role:      role,
+	}
+	return database.DB.Create(member).Error
+}
