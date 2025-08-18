@@ -45,8 +45,22 @@ func (h *MetricAlertHandler) CreateAlert(c *gin.Context) {
 		return
 	}
 
-	// 检查用户是否有权限操作该指标
-	if !h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
+	// 获取当前用户信息
+	userInterface, exists := c.Get("user")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	user, ok := userInterface.(models.User)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+		return
+	}
+
+	// 检查用户是否有权限操作该指标（管理员可以操作所有指标）
+	if !user.IsAdmin &&
+		!h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
 		!h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
@@ -90,8 +104,22 @@ func (h *MetricAlertHandler) GetMetricAlerts(c *gin.Context) {
 		return
 	}
 
-	// 检查用户是否有权限访问该指标
-	if !h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
+	// 获取当前用户信息
+	userInterface, exists := c.Get("user")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	user, ok := userInterface.(models.User)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+		return
+	}
+
+	// 检查用户是否有权限访问该指标（管理员可以访问所有指标）
+	if !user.IsAdmin &&
+		!h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
 		!h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
@@ -126,8 +154,22 @@ func (h *MetricAlertHandler) GetAlert(c *gin.Context) {
 		return
 	}
 
-	// 检查用户是否有权限访问该提醒配置
-	if !h.productService.IsUserProductMember(alert.Metric.ProductID, userID.(uint)) &&
+	// 获取当前用户信息
+	userInterface, exists := c.Get("user")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	user, ok := userInterface.(models.User)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+		return
+	}
+
+	// 检查用户是否有权限访问该提醒配置（管理员可以访问所有提醒配置）
+	if !user.IsAdmin &&
+		!h.productService.IsUserProductMember(alert.Metric.ProductID, userID.(uint)) &&
 		!h.productService.IsUserProductOwner(alert.Metric.ProductID, userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
@@ -157,8 +199,22 @@ func (h *MetricAlertHandler) UpdateAlert(c *gin.Context) {
 		return
 	}
 
-	// 检查用户是否有权限更新该提醒配置
-	if !h.productService.IsUserProductMember(existingAlert.Metric.ProductID, userID.(uint)) &&
+	// 获取当前用户信息
+	userInterface, exists := c.Get("user")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	user, ok := userInterface.(models.User)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+		return
+	}
+
+	// 检查用户是否有权限更新该提醒配置（管理员可以更新所有提醒配置）
+	if !user.IsAdmin &&
+		!h.productService.IsUserProductMember(existingAlert.Metric.ProductID, userID.(uint)) &&
 		!h.productService.IsUserProductOwner(existingAlert.Metric.ProductID, userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
@@ -209,8 +265,22 @@ func (h *MetricAlertHandler) DeleteAlert(c *gin.Context) {
 		return
 	}
 
-	// 检查用户是否有权限删除该提醒配置
-	if !h.productService.IsUserProductMember(alert.Metric.ProductID, userID.(uint)) &&
+	// 获取当前用户信息
+	userInterface, exists := c.Get("user")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	user, ok := userInterface.(models.User)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+		return
+	}
+
+	// 检查用户是否有权限删除该提醒配置（管理员可以删除所有提醒配置）
+	if !user.IsAdmin &&
+		!h.productService.IsUserProductMember(alert.Metric.ProductID, userID.(uint)) &&
 		!h.productService.IsUserProductOwner(alert.Metric.ProductID, userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
@@ -245,8 +315,22 @@ func (h *MetricAlertHandler) ToggleAlertStatus(c *gin.Context) {
 		return
 	}
 
-	// 检查用户是否有权限修改该提醒配置
-	if !h.productService.IsUserProductMember(alert.Metric.ProductID, userID.(uint)) &&
+	// 获取当前用户信息
+	userInterface, exists := c.Get("user")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	user, ok := userInterface.(models.User)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+		return
+	}
+
+	// 检查用户是否有权限修改该提醒配置（管理员可以修改所有提醒配置）
+	if !user.IsAdmin &&
+		!h.productService.IsUserProductMember(alert.Metric.ProductID, userID.(uint)) &&
 		!h.productService.IsUserProductOwner(alert.Metric.ProductID, userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
@@ -308,8 +392,22 @@ func (h *MetricAlertHandler) TestAlert(c *gin.Context) {
 		return
 	}
 
-	// 检查用户是否有权限测试该提醒配置
-	if !h.productService.IsUserProductMember(alert.Metric.ProductID, userID.(uint)) &&
+	// 获取当前用户信息
+	userInterface, exists := c.Get("user")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	user, ok := userInterface.(models.User)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+		return
+	}
+
+	// 检查用户是否有权限测试该提醒配置（管理员可以测试所有提醒配置）
+	if !user.IsAdmin &&
+		!h.productService.IsUserProductMember(alert.Metric.ProductID, userID.(uint)) &&
 		!h.productService.IsUserProductOwner(alert.Metric.ProductID, userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return

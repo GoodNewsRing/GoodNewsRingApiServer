@@ -39,6 +39,8 @@ func InitDB() {
 		&models.User{},
 		&models.Product{},
 		&models.ProductMember{},
+		&models.Message{},
+		&models.ProductInvitation{},
 		&models.Metric{},
 		&models.MetricReport{},
 		&models.MetricAlert{},

@@ -126,8 +126,22 @@ func (h *ProductHandler) GetProduct(c *gin.Context) {
 		return
 	}
 
-	// 检查用户是否有权限访问该产品
-	if !h.productService.IsUserProductMember(uint(productID), userID.(uint)) &&
+	// 获取当前用户信息
+	userInterface, exists := c.Get("user")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	user, ok := userInterface.(models.User)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+		return
+	}
+
+	// 检查用户是否有权限访问该产品（管理员可以访问所有产品）
+	if !user.IsAdmin &&
+		!h.productService.IsUserProductMember(uint(productID), userID.(uint)) &&
 		!h.productService.IsUserProductOwner(uint(productID), userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
@@ -262,6 +276,36 @@ func (h *ProductHandler) RemoveMember(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Member removed successfully"})
+}
+
+// GetProductMembers 获取产品成员列表
+func (h *ProductHandler) GetProductMembers(c *gin.Context) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	productID, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid product ID"})
+		return
+	}
+
+	// 检查用户是否有权限查看成员列表（产品owner或成员）
+	if !h.productService.IsUserProductOwner(uint(productID), userID.(uint)) &&
+		!h.productService.IsUserProductMember(uint(productID), userID.(uint)) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Permission denied"})
+		return
+	}
+
+	members, err := h.productService.GetProductMembers(uint(productID))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get product members"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"members": members})
 }
 
 // 删除产品
@@ -424,4 +468,63 @@ func (h *ProductHandler) createGitHubMetrics(product *models.Product) error {
 	}
 
 	return nil
+}
+
+// GetWebhookURL 获取产品的GitHub webhook URL
+func (h *ProductHandler) GetWebhookURL(c *gin.Context) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	productID, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid product ID"})
+		return
+	}
+
+	// 检查用户是否有权限访问该产品
+	if !h.productService.IsUserProductMember(uint(productID), userID.(uint)) &&
+		!h.productService.IsUserProductOwner(uint(productID), userID.(uint)) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
+		return
+	}
+
+	product, err := h.productService.GetProductByID(uint(productID))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Product not found"})
+		return
+	}
+
+	// 构建webhook URL
+	// 格式：http://your-domain.com/api/webhooks/github/{webhook_token}
+	webhookURL := fmt.Sprintf("%s/api/webhooks/github/%s", getBaseURL(c), product.WebhookToken)
+
+	c.JSON(http.StatusOK, gin.H{
+		"webhook_url":   webhookURL,
+		"webhook_token": product.WebhookToken,
+		"instructions":  "将此URL配置到您的GitHub仓库的Webhook设置中，选择'application/json'格式，并选择您需要监听的事件（如push、star、fork、issues、pull_request等）。",
+	})
+}
+
+// getBaseURL 获取基础URL
+func getBaseURL(c *gin.Context) string {
+	// 优先使用配置的前端URL作为基础URL
+	if frontendURL := c.GetHeader("X-Frontend-URL"); frontendURL != "" {
+		return frontendURL
+	}
+
+	// 从请求头获取
+	scheme := "http"
+	if c.GetHeader("X-Forwarded-Proto") == "https" || c.Request.TLS != nil {
+		scheme = "https"
+	}
+
+	host := c.GetHeader("X-Forwarded-Host")
+	if host == "" {
+		host = c.Request.Host
+	}
+
+	return fmt.Sprintf("%s://%s", scheme, host)
 }

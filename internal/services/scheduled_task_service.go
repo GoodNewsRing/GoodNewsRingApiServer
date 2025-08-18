@@ -231,7 +231,7 @@ func (s *ScheduledTaskService) createSystemDefaultTasks() error {
 			Name:        "GitHub数据同步",
 			Type:        models.TaskTypeGitHubSync,
 			Description: "定期同步GitHub仓库的star、fork等数据",
-			CronExpr:    "0 */30 * * * *", // 每30分钟执行一次
+			CronExpr:    "0 */5 * * * *", // 每5分钟执行一次
 			Status:      models.TaskStatusActive,
 			Config:      `{"batch_size": 10, "timeout": 300}`,
 		},

@@ -37,8 +37,22 @@ func (h *MetricHandler) CreateMetric(c *gin.Context) {
 		return
 	}
 
-	// 检查用户是否有权限在该产品中创建指标
-	if !h.productService.IsUserProductMember(uint(productID), userID.(uint)) &&
+	// 获取当前用户信息
+	userInterface, exists := c.Get("user")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	user, ok := userInterface.(models.User)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+		return
+	}
+
+	// 检查用户是否有权限在该产品中创建指标（管理员可以在所有产品中创建指标）
+	if !user.IsAdmin &&
+		!h.productService.IsUserProductMember(uint(productID), userID.(uint)) &&
 		!h.productService.IsUserProductOwner(uint(productID), userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
@@ -74,8 +88,22 @@ func (h *MetricHandler) GetProductMetrics(c *gin.Context) {
 		return
 	}
 
-	// 检查用户是否有权限访问该产品
-	if !h.productService.IsUserProductMember(uint(productID), userID.(uint)) &&
+	// 获取当前用户信息
+	userInterface, exists := c.Get("user")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	user, ok := userInterface.(models.User)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+		return
+	}
+
+	// 检查用户是否有权限访问该产品（管理员可以访问所有产品）
+	if !user.IsAdmin &&
+		!h.productService.IsUserProductMember(uint(productID), userID.(uint)) &&
 		!h.productService.IsUserProductOwner(uint(productID), userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
@@ -176,8 +204,22 @@ func (h *MetricHandler) ReportMetric(c *gin.Context) {
 		return
 	}
 
-	// 检查用户是否有权限上报该指标
-	if !h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
+	// 获取当前用户信息
+	userInterface, exists := c.Get("user")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	user, ok := userInterface.(models.User)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+		return
+	}
+
+	// 检查用户是否有权限上报该指标（管理员可以上报所有指标）
+	if !user.IsAdmin &&
+		!h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
 		!h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
@@ -241,7 +283,22 @@ func (h *MetricHandler) ReportMetricByApiToken(c *gin.Context) {
 		}
 	case "user":
 		// 用户级别Token：检查用户是否有权限上报该指标
-		if !h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
+		// 获取当前用户信息
+		userInterface, exists := c.Get("user")
+		if !exists {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+			return
+		}
+
+		user, ok := userInterface.(models.User)
+		if !ok {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+			return
+		}
+
+		// 检查用户是否有权限上报该指标（管理员可以上报所有指标）
+		if !user.IsAdmin &&
+			!h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
 			!h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
 			c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 			return
@@ -340,8 +397,22 @@ func (h *MetricHandler) GetProductMetricsHistory(c *gin.Context) {
 		days = 30
 	}
 
-	// 检查用户是否有权限访问该产品
-	if !h.productService.IsUserProductMember(uint(productID), userID.(uint)) &&
+	// 获取当前用户信息
+	userInterface, exists := c.Get("user")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	user, ok := userInterface.(models.User)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+		return
+	}
+
+	// 检查用户是否有权限访问该产品（管理员可以访问所有产品）
+	if !user.IsAdmin &&
+		!h.productService.IsUserProductMember(uint(productID), userID.(uint)) &&
 		!h.productService.IsUserProductOwner(uint(productID), userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
@@ -390,8 +461,22 @@ func (h *MetricHandler) GetMetric(c *gin.Context) {
 		return
 	}
 
-	// 检查用户是否有权限访问该指标
-	if !h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
+	// 获取当前用户信息
+	userInterface, exists := c.Get("user")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	user, ok := userInterface.(models.User)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+		return
+	}
+
+	// 检查用户是否有权限访问该指标（管理员可以访问所有指标）
+	if !user.IsAdmin &&
+		!h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
 		!h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
@@ -473,8 +558,22 @@ func (h *MetricHandler) DeleteMetric(c *gin.Context) {
 		return
 	}
 
-	// 检查用户是否有权限删除该指标
-	if !h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
+	// 获取当前用户信息
+	userInterface, exists := c.Get("user")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	user, ok := userInterface.(models.User)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+		return
+	}
+
+	// 检查用户是否有权限删除该指标（管理员可以删除所有指标）
+	if !user.IsAdmin &&
+		!h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
 		!h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
@@ -509,8 +608,22 @@ func (h *MetricHandler) ToggleMetricStatus(c *gin.Context) {
 		return
 	}
 
-	// 检查用户是否有权限修改该指标
-	if !h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
+	// 获取当前用户信息
+	userInterface, exists := c.Get("user")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	user, ok := userInterface.(models.User)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+		return
+	}
+
+	// 检查用户是否有权限修改该指标（管理员可以修改所有指标）
+	if !user.IsAdmin &&
+		!h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
 		!h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return

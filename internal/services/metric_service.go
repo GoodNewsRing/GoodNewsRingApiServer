@@ -1,8 +1,13 @@
 package services
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"time"
 
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/config"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 )
@@ -14,6 +19,13 @@ func NewMetricService() *MetricService {
 }
 
 func (s *MetricService) CreateMetric(metric *models.Metric) error {
+	// 如果是HTTP API类型的指标，需要处理配置
+	if metric.Type == "http_api" {
+		if err := s.processHttpApiMetricConfig(metric); err != nil {
+			return err
+		}
+	}
+
 	// 创建指标
 	if err := database.DB.Create(metric).Error; err != nil {
 		return err
@@ -35,6 +47,13 @@ func (s *MetricService) GetMetricByID(metricID uint) (*models.Metric, error) {
 func (s *MetricService) GetProductMetrics(productID uint) ([]models.Metric, error) {
 	var metrics []models.Metric
 	err := database.DB.Preload("Reports").Where("product_id = ?", productID).Find(&metrics).Error
+	return metrics, err
+}
+
+// GetMetricsByType 根据类型获取指标
+func (s *MetricService) GetMetricsByType(metricType string) ([]models.Metric, error) {
+	var metrics []models.Metric
+	err := database.DB.Where("type = ?", metricType).Find(&metrics).Error
 	return metrics, err
 }
 
@@ -287,6 +306,63 @@ func (s *MetricService) GetUserRecentReports(userID uint, limit int) ([]models.M
 		Find(&reports).Error
 
 	return reports, err
+}
+
+// processHttpApiMetricConfig 处理HTTP API指标的配置
+func (s *MetricService) processHttpApiMetricConfig(metric *models.Metric) error {
+	if metric.Config == "" {
+		return nil
+	}
+
+	// 解析配置JSON
+	var metricConfig map[string]interface{}
+	if err := json.Unmarshal([]byte(metric.Config), &metricConfig); err != nil {
+		return fmt.Errorf("invalid config JSON: %v", err)
+	}
+
+	// 检查是否是推送模式
+	mode, exists := metricConfig["mode"]
+	if !exists || mode != "push" {
+		return nil // 不是推送模式，不需要处理
+	}
+
+	// 生成webhook URL和认证令牌
+	webhookToken, err := s.generateSecureToken()
+	if err != nil {
+		return fmt.Errorf("failed to generate webhook token: %v", err)
+	}
+
+	authToken, err := s.generateSecureToken()
+	if err != nil {
+		return fmt.Errorf("failed to generate auth token: %v", err)
+	}
+
+	// 构建webhook URL
+	serverPort := config.AppConfig.ServerPort
+	webhookURL := fmt.Sprintf("http://localhost:%d/api/webhooks/metrics/%s", serverPort, webhookToken)
+
+	// 更新配置
+	metricConfig["webhookUrl"] = webhookURL
+	metricConfig["authToken"] = authToken
+	metricConfig["webhookToken"] = webhookToken // 用于URL路径
+
+	// 将更新后的配置转换回JSON
+	updatedConfigBytes, err := json.Marshal(metricConfig)
+	if err != nil {
+		return fmt.Errorf("failed to marshal updated config: %v", err)
+	}
+
+	metric.Config = string(updatedConfigBytes)
+	return nil
+}
+
+// generateSecureToken 生成安全的随机令牌
+func (s *MetricService) generateSecureToken() (string, error) {
+	bytes := make([]byte, 32) // 256位
+	if _, err := rand.Read(bytes); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(bytes), nil
 }
 
 // 注意：以下方法已废弃，HTTP Pull任务现在由统一的批量任务处理

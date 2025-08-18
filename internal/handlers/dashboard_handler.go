@@ -24,21 +24,21 @@ func NewDashboardHandler() *DashboardHandler {
 
 // DashboardStats 仪表板统计数据结构
 type DashboardStats struct {
-	MyProducts     int     `json:"my_products"`     // 我的产品数量
-	ActiveMetrics  int     `json:"active_metrics"`  // 活跃指标数量
-	TeamMembers    int     `json:"team_members"`    // 团队成员数量
-	MonthlyGrowth  float64 `json:"monthly_growth"`  // 本月增长百分比
+	MyProducts     int                  `json:"my_products"`     // 我的产品数量
+	ActiveMetrics  int                  `json:"active_metrics"`  // 活跃指标数量
+	TeamMembers    int                  `json:"team_members"`    // 团队成员数量
+	MonthlyGrowth  float64              `json:"monthly_growth"`  // 本月增长百分比
 	RecentActivity []RecentActivityItem `json:"recent_activity"` // 最近活动
 }
 
 // RecentActivityItem 最近活动项
 type RecentActivityItem struct {
 	ID          uint      `json:"id"`
-	Type        string    `json:"type"`        // 活动类型：product_created, metric_created, metric_reported
-	Title       string    `json:"title"`       // 活动标题
-	Description string    `json:"description"` // 活动描述
+	Type        string    `json:"type"`         // 活动类型：product_created, metric_created, metric_reported
+	Title       string    `json:"title"`        // 活动标题
+	Description string    `json:"description"`  // 活动描述
 	ProductName string    `json:"product_name"` // 关联产品名称
-	CreatedAt   time.Time `json:"created_at"`  // 创建时间
+	CreatedAt   time.Time `json:"created_at"`   // 创建时间
 }
 
 // GetDashboardStats 获取仪表板统计数据
@@ -150,6 +150,6 @@ func (h *DashboardHandler) getRecentActivity(userID uint) ([]RecentActivityItem,
 
 	// 按时间排序，最新的在前面
 	// 这里简化处理，实际应该对activities按CreatedAt排序
-	
+
 	return activities, nil
 }

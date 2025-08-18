@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/services"
 	"github.com/gin-gonic/gin"
 )
@@ -34,8 +35,22 @@ func (h *PinnedProductHandler) PinProduct(c *gin.Context) {
 		return
 	}
 
-	// 检查用户是否有权限访问该产品
-	if !h.productService.IsUserProductMember(uint(productID), userID.(uint)) &&
+	// 获取当前用户信息
+	userInterface, exists := c.Get("user")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	user, ok := userInterface.(models.User)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+		return
+	}
+
+	// 检查用户是否有权限访问该产品（管理员可以访问所有产品）
+	if !user.IsAdmin &&
+		!h.productService.IsUserProductMember(uint(productID), userID.(uint)) &&
 		!h.productService.IsUserProductOwner(uint(productID), userID.(uint)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return

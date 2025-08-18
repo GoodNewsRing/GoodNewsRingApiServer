@@ -31,6 +31,12 @@ type Event struct {
 // EventHandler 事件处理器函数类型
 type EventHandler func(event Event) error
 
+// WebSocketBroadcaster WebSocket广播器接口
+type WebSocketBroadcaster func(productID uint, message interface{})
+
+// 全局WebSocket广播器
+var GlobalWebSocketBroadcaster WebSocketBroadcaster
+
 // EventService 事件服务
 type EventService struct {
 	handlers map[EventType][]EventHandler
@@ -293,17 +299,20 @@ func (h *WebSocketBroadcastHandler) Handle(event Event) error {
 		}
 	}
 
-	_, ok = event.Data["message"].(map[string]interface{})
+	message, ok := event.Data["message"].(map[string]interface{})
 	if !ok {
 		return fmt.Errorf("无效的消息数据")
 	}
 
-	// 这里需要调用WebSocket连接管理器
-	// 由于循环依赖问题，我们使用接口或者延迟加载
 	log.Printf("处理WebSocket广播事件: 产品ID %d", productID)
 
-	// TODO: 实际的WebSocket广播将在handlers包中实现
-	// 这里只是记录日志
+	// 调用WebSocket连接管理器广播消息
+	if GlobalWebSocketBroadcaster != nil {
+		GlobalWebSocketBroadcaster(productID, message)
+	} else {
+		log.Printf("WebSocket广播器未初始化")
+	}
+
 	return nil
 }
 

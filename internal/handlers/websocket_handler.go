@@ -13,6 +13,11 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// 初始化WebSocket广播器
+func init() {
+	services.GlobalWebSocketBroadcaster = BroadcastToProductConnections
+}
+
 var upgrader = websocket.Upgrader{
 	CheckOrigin: func(r *http.Request) bool {
 		// 允许所有来源，生产环境中应该更严格
@@ -61,6 +66,11 @@ func (cm *ConnectionManager) RemoveConnection(productID uint, conn *websocket.Co
 // GetConnectionManager 获取全局连接管理器
 func GetConnectionManager() *ConnectionManager {
 	return connManager
+}
+
+// BroadcastToProductConnections 全局函数，用于向指定产品的所有连接广播消息
+func BroadcastToProductConnections(productID uint, message interface{}) {
+	connManager.BroadcastToProduct(productID, message)
 }
 
 // BroadcastScreenEvent 广播大屏事件到指定产品的所有连接

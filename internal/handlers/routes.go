@@ -9,10 +9,14 @@ func SetupRoutes(r *gin.Engine) {
 	// 创建处理器
 	userHandler := NewUserHandler()
 	productHandler := NewProductHandler()
+	messageHandler := NewMessageHandler()
+	invitationHandler := NewProductInvitationHandler()
 	metricHandler := NewMetricHandler()
 	metricAlertHandler := NewMetricAlertHandler()
 	wsHandler := NewWebSocketHandler()
 	githubHandler := NewGitHubHandler()
+	githubWebhookHandler := NewGitHubWebhookHandler()
+	webhookHandler := NewWebhookHandler()
 	githubApiTokenHandler := NewGitHubApiTokenHandler()
 	screenEventHandler := NewScreenEventHandler()
 	pinnedProductHandler := NewPinnedProductHandler()
@@ -29,6 +33,12 @@ func SetupRoutes(r *gin.Engine) {
 
 		// 大屏监控数据（公开访问）
 		api.GET("/products/:id/dashboard-metrics", metricHandler.GetProductDashboardMetrics)
+
+		// GitHub Webhook（公开访问，通过token验证）
+		api.POST("/webhooks/github/:token", githubWebhookHandler.HandleWebhook)
+
+		// 指标推送Webhook（公开访问，通过token验证）
+		api.POST("/webhooks/metrics/:token", webhookHandler.HandleMetricWebhook)
 	}
 
 	// 需要JWT认证的路由
@@ -57,8 +67,26 @@ func SetupRoutes(r *gin.Engine) {
 		authenticated.GET("/products/:id", productHandler.GetProduct)
 		authenticated.PUT("/products/:id", productHandler.UpdateProduct)
 		authenticated.DELETE("/products/:id", productHandler.DeleteProduct)
+		authenticated.GET("/products/:id/members", productHandler.GetProductMembers)
 		authenticated.POST("/products/:id/members", productHandler.AddMember)
 		authenticated.DELETE("/products/:id/members/:member_id", productHandler.RemoveMember)
+		authenticated.GET("/products/:id/webhook-url", productHandler.GetWebhookURL)
+
+		// 产品邀请相关
+		authenticated.POST("/products/:id/invitations", invitationHandler.CreateInvitation)
+		authenticated.GET("/products/:id/invitations", invitationHandler.GetProductInvitations)
+		authenticated.GET("/invitations/:uuid", invitationHandler.GetInvitationByUUID)
+		authenticated.POST("/invitations/:uuid/accept", invitationHandler.AcceptInvitation)
+		authenticated.POST("/invitations/:uuid/reject", invitationHandler.RejectInvitation)
+		authenticated.DELETE("/invitations/:invitation_id", invitationHandler.CancelInvitation)
+
+		// 消息相关
+		authenticated.GET("/messages", messageHandler.GetUserMessages)
+		authenticated.GET("/messages/unread-count", messageHandler.GetUnreadMessageCount)
+		authenticated.GET("/messages/:id", messageHandler.GetMessageByID)
+		authenticated.PUT("/messages/:id/read", messageHandler.MarkMessageAsRead)
+		authenticated.PUT("/messages/read-all", messageHandler.MarkAllMessagesAsRead)
+		authenticated.DELETE("/messages/:id", messageHandler.DeleteMessage)
 
 		// Pin产品相关
 		authenticated.POST("/products/:id/pin", pinnedProductHandler.PinProduct)

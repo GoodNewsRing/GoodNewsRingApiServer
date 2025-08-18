@@ -7,15 +7,16 @@ import (
 )
 
 type Product struct {
-	ID          uint           `json:"id" gorm:"primaryKey"`
-	Name        string         `json:"name" gorm:"type:varchar(255);not null"`
-	Description string         `json:"description" gorm:"type:text"`
-	OwnerID     uint           `json:"owner_id" gorm:"not null"`
-	GithubRepo  string         `json:"github_repo" gorm:"type:varchar(500)"`
-	HomepageURL string         `json:"homepage_url" gorm:"type:varchar(500)"`
-	CreatedAt   time.Time      `json:"created_at"`
-	UpdatedAt   time.Time      `json:"updated_at"`
-	DeletedAt   gorm.DeletedAt `json:"deleted_at" gorm:"index"`
+	ID           uint           `json:"id" gorm:"primaryKey"`
+	Name         string         `json:"name" gorm:"type:varchar(255);not null"`
+	Description  string         `json:"description" gorm:"type:text"`
+	OwnerID      uint           `json:"owner_id" gorm:"not null"`
+	GithubRepo   string         `json:"github_repo" gorm:"type:varchar(500)"`
+	HomepageURL  string         `json:"homepage_url" gorm:"type:varchar(500)"`
+	WebhookToken string         `json:"webhook_token" gorm:"type:varchar(255);unique;index"` // GitHub Webhook认证Token
+	CreatedAt    time.Time      `json:"created_at"`
+	UpdatedAt    time.Time      `json:"updated_at"`
+	DeletedAt    gorm.DeletedAt `json:"deleted_at" gorm:"index"`
 
 	// 关联关系
 	Owner   User            `json:"owner" gorm:"foreignKey:OwnerID"`
