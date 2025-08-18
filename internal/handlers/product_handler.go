@@ -1,8 +1,10 @@
 package handlers
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
@@ -70,7 +72,7 @@ func (h *ProductHandler) GetUserProducts(c *gin.Context) {
 		return
 	}
 
-	// 为每个产品添加GitHub仓库信息
+	// 为每个产品添加GitHub仓库信息（使用缓存数据，避免同步API调用）
 	productsWithGitHub := make([]map[string]interface{}, len(products))
 	for i, product := range products {
 		productMap := map[string]interface{}{
@@ -87,10 +89,10 @@ func (h *ProductHandler) GetUserProducts(c *gin.Context) {
 			"metrics":      product.Metrics,
 		}
 
-		// 如果有GitHub仓库，获取Star数
+		// 从缓存的GitHub仓库数据获取Star数，避免同步API调用
 		if product.GithubRepo != "" {
-			if repo, err := h.githubService.FetchRepoInfo(product.GithubRepo); err == nil && repo != nil {
-				productMap["github_stars"] = repo.Stars
+			if stars := h.getCachedGitHubStars(product.GithubRepo); stars >= 0 {
+				productMap["github_stars"] = stars
 			} else {
 				productMap["github_stars"] = 0
 			}
@@ -334,6 +336,33 @@ func (h *ProductHandler) addCurrentValuesToProduct(product *models.Product) map[
 	}
 
 	return productMap
+}
+
+// getCachedGitHubStars 从缓存的GitHub仓库数据获取Star数，避免同步API调用
+func (h *ProductHandler) getCachedGitHubStars(repoURL string) int {
+	// 解析GitHub仓库URL
+	// 支持格式：https://github.com/owner/repo 或 github.com/owner/repo
+	repoURL = strings.TrimPrefix(repoURL, "https://")
+	repoURL = strings.TrimPrefix(repoURL, "http://")
+	repoURL = strings.TrimPrefix(repoURL, "github.com/")
+
+	parts := strings.Split(repoURL, "/")
+	if len(parts) < 2 {
+		return -1
+	}
+
+	owner := parts[0]
+	repoName := parts[1]
+	fullName := fmt.Sprintf("%s/%s", owner, repoName)
+
+	// 查询缓存的GitHub仓库数据
+	var existingRepo models.GitHubRepo
+	if err := database.DB.Where("full_name = ?", fullName).First(&existingRepo).Error; err == nil {
+		return existingRepo.Stars
+	}
+
+	// 如果没有缓存数据，返回-1表示未知
+	return -1
 }
 
 // createGitHubMetrics 为产品自动创建GitHub相关指标
