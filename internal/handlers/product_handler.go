@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/services"
 	"github.com/gin-gonic/gin"
@@ -130,7 +131,10 @@ func (h *ProductHandler) GetProduct(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"product": product})
+	// 为每个指标添加当前值
+	productWithCurrentValues := h.addCurrentValuesToProduct(product)
+
+	c.JSON(http.StatusOK, gin.H{"product": productWithCurrentValues})
 }
 
 // 更新产品
@@ -279,6 +283,57 @@ func (h *ProductHandler) DeleteProduct(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Product deleted successfully"})
+}
+
+// addCurrentValuesToProduct 为产品的指标添加当前值
+func (h *ProductHandler) addCurrentValuesToProduct(product *models.Product) map[string]interface{} {
+	productMap := map[string]interface{}{
+		"id":           product.ID,
+		"name":         product.Name,
+		"description":  product.Description,
+		"owner_id":     product.OwnerID,
+		"github_repo":  product.GithubRepo,
+		"homepage_url": product.HomepageURL,
+		"created_at":   product.CreatedAt,
+		"updated_at":   product.UpdatedAt,
+		"owner":        product.Owner,
+		"members":      product.Members,
+	}
+
+	// 为每个指标添加当前值
+	if len(product.Metrics) > 0 {
+		metricsWithCurrentValue := make([]map[string]interface{}, len(product.Metrics))
+		for i, metric := range product.Metrics {
+			metricMap := map[string]interface{}{
+				"id":          metric.ID,
+				"name":        metric.Name,
+				"description": metric.Description,
+				"unit":        metric.Unit,
+				"type":        metric.Type,
+				"enabled":     metric.Enabled,
+				"config":      metric.Config,
+				"created_at":  metric.CreatedAt,
+				"updated_at":  metric.UpdatedAt,
+			}
+
+			// 获取最新的指标报告来获取当前值
+			var latestReport models.MetricReport
+			if err := database.DB.Where("metric_id = ?", metric.ID).
+				Order("created_at DESC").
+				First(&latestReport).Error; err == nil {
+				metricMap["current_value"] = latestReport.Value
+			} else {
+				metricMap["current_value"] = 0
+			}
+
+			metricsWithCurrentValue[i] = metricMap
+		}
+		productMap["metrics"] = metricsWithCurrentValue
+	} else {
+		productMap["metrics"] = []interface{}{}
+	}
+
+	return productMap
 }
 
 // createGitHubMetrics 为产品自动创建GitHub相关指标
