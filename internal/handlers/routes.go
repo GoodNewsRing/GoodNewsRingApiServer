@@ -1,6 +1,9 @@
 package handlers
 
 import (
+	"net/http"
+	"time"
+
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/middleware"
 	"github.com/gin-gonic/gin"
 )
@@ -29,6 +32,15 @@ func SetupRoutes(r *gin.Engine) {
 	scheduledTaskHandler := NewScheduledTaskHandler()
 	productNotificationHandler := NewProductNotificationHandler()
 	productDashboardUserSettingsHandler := NewProductDashboardUserSettingsHandler()
+
+	// 健康检查端点（公开访问）
+	r.GET("/health", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{
+			"status":    "ok",
+			"service":   "GoodNewsRingApiServer",
+			"timestamp": time.Now().Unix(),
+		})
+	})
 
 	// 公开路由
 	api := r.Group("/api")
