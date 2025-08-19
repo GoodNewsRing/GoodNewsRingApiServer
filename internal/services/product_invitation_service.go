@@ -30,26 +30,35 @@ func (s *ProductInvitationService) CreateInvitation(productID, inviterID uint, i
 		return nil, errors.New("only product owner can invite members")
 	}
 
+	// 检查被邀请用户是否存在
+	var inviteeUser models.User
+	err := s.db.Where("email = ?", inviteeEmail).First(&inviteeUser).Error
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, errors.New("该邮箱用户尚未注册，请先邀请用户注册账号")
+		}
+		return nil, err
+	}
+
 	// 检查被邀请者是否已经是产品成员
 	var existingMember models.ProductMember
-	err := s.db.Joins("JOIN users ON users.id = product_members.user_id").
-		Where("product_members.product_id = ? AND users.email = ?", productID, inviteeEmail).
+	err = s.db.Where("product_id = ? AND user_id = ?", productID, inviteeUser.ID).
 		First(&existingMember).Error
-	
+
 	if err == nil {
-		return nil, errors.New("user is already a member of this product")
+		return nil, errors.New("该用户已经是产品成员")
 	} else if err != gorm.ErrRecordNotFound {
 		return nil, err
 	}
 
 	// 检查是否已有待处理的邀请
 	var existingInvitation models.ProductInvitation
-	err = s.db.Where("product_id = ? AND invitee_email = ? AND status = ?", 
+	err = s.db.Where("product_id = ? AND invitee_email = ? AND status = ?",
 		productID, inviteeEmail, models.InvitationStatusPending).
 		First(&existingInvitation).Error
-	
+
 	if err == nil {
-		return nil, errors.New("there is already a pending invitation for this user")
+		return nil, errors.New("该用户已有待处理的邀请，请勿重复邀请")
 	} else if err != gorm.ErrRecordNotFound {
 		return nil, err
 	}
@@ -88,11 +97,11 @@ func (s *ProductInvitationService) GetInvitationByUUID(uuid string) (*models.Pro
 	var invitation models.ProductInvitation
 	err := s.db.Preload("Product").Preload("Inviter").Preload("Invitee").
 		Where("uuid = ?", uuid).First(&invitation).Error
-	
+
 	if err != nil {
 		return nil, err
 	}
-	
+
 	return &invitation, nil
 }
 
@@ -118,7 +127,7 @@ func (s *ProductInvitationService) AcceptInvitation(uuid string, userID uint) er
 		if err := tx.First(&user, userID).Error; err != nil {
 			return err
 		}
-		
+
 		if user.Email != invitation.InviteeEmail {
 			return errors.New("email does not match invitation")
 		}
@@ -127,7 +136,7 @@ func (s *ProductInvitationService) AcceptInvitation(uuid string, userID uint) er
 		var existingMember models.ProductMember
 		err := tx.Where("product_id = ? AND user_id = ?", invitation.ProductID, userID).
 			First(&existingMember).Error
-		
+
 		if err == nil {
 			return errors.New("user is already a member of this product")
 		} else if err != gorm.ErrRecordNotFound {
@@ -138,7 +147,7 @@ func (s *ProductInvitationService) AcceptInvitation(uuid string, userID uint) er
 		if err := invitation.Accept(userID); err != nil {
 			return err
 		}
-		
+
 		if err := tx.Save(&invitation).Error; err != nil {
 			return err
 		}
@@ -149,7 +158,7 @@ func (s *ProductInvitationService) AcceptInvitation(uuid string, userID uint) er
 			UserID:    userID,
 			Role:      invitation.Role,
 		}
-		
+
 		if err := tx.Create(member).Error; err != nil {
 			return err
 		}
@@ -172,7 +181,7 @@ func (s *ProductInvitationService) RejectInvitation(uuid string, userID uint) er
 		if err := tx.First(&user, userID).Error; err != nil {
 			return err
 		}
-		
+
 		if user.Email != invitation.InviteeEmail {
 			return errors.New("email does not match invitation")
 		}
@@ -189,7 +198,7 @@ func (s *ProductInvitationService) RejectInvitation(uuid string, userID uint) er
 		if err := invitation.Reject(); err != nil {
 			return err
 		}
-		
+
 		return tx.Save(&invitation).Error
 	})
 }
@@ -212,7 +221,7 @@ func (s *ProductInvitationService) CancelInvitation(invitationID, userID uint) e
 		if err := invitation.Cancel(); err != nil {
 			return err
 		}
-		
+
 		return tx.Save(&invitation).Error
 	})
 }
@@ -229,14 +238,14 @@ func (s *ProductInvitationService) GetProductInvitations(productID, userID uint)
 		Where("product_id = ?", productID).
 		Order("created_at DESC").
 		Find(&invitations).Error
-	
+
 	return invitations, err
 }
 
 // UpdateExpiredInvitations 更新过期邀请状态
 func (s *ProductInvitationService) UpdateExpiredInvitations() error {
 	var invitations []models.ProductInvitation
-	if err := s.db.Where("status = ? AND expires_at < ?", 
+	if err := s.db.Where("status = ? AND expires_at < ?",
 		models.InvitationStatusPending, time.Now()).Find(&invitations).Error; err != nil {
 		return err
 	}

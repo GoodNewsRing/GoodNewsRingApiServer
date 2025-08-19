@@ -94,9 +94,9 @@ func SetupRoutes(r *gin.Engine) {
 		authenticated.GET("/products/:id/webhook-url", productHandler.GetWebhookURL)
 
 		// 产品大屏用户设置相关
-		authenticated.GET("/products/:product_id/dashboard/settings", productDashboardUserSettingsHandler.GetUserSettings)
-		authenticated.PUT("/products/:product_id/dashboard/settings", productDashboardUserSettingsHandler.UpdateUserSettings)
-		authenticated.POST("/products/:product_id/dashboard/settings/reset", productDashboardUserSettingsHandler.ResetUserSettings)
+		authenticated.GET("/products/:id/dashboard/settings", productDashboardUserSettingsHandler.GetUserSettings)
+		authenticated.PUT("/products/:id/dashboard/settings", productDashboardUserSettingsHandler.UpdateUserSettings)
+		authenticated.POST("/products/:id/dashboard/settings/reset", productDashboardUserSettingsHandler.ResetUserSettings)
 
 		// 产品通知相关
 		authenticated.GET("/products/:id/notifications", productNotificationHandler.GetProductNotifications)

@@ -82,11 +82,6 @@ func main() {
 		c.File("./static/index.html")
 	})
 
-	// 健康检查端点
-	r.GET("/health", func(c *gin.Context) {
-		c.JSON(200, gin.H{"status": "ok"})
-	})
-
 	// 启动服务器
 	port := fmt.Sprintf(":%d", config.AppConfig.ServerPort)
 	log.Printf("Server starting on port %s", port)
