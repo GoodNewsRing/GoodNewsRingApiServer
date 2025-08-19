@@ -9,19 +9,20 @@ import (
 )
 
 type Config struct {
-	DBHost         string
-	DBPort         int
-	DBUser         string
-	DBPassword     string
-	DBName         string
-	JWTSecret      string
-	JWTExpireHours int
-	GithubClientID string
-	GithubSecret   string
-	GithubAPIToken string
-	ServerPort     int
-	CorsOrigin     string
-	AudioFilesPath string
+	DBHost           string
+	DBPort           int
+	DBUser           string
+	DBPassword       string
+	DBName           string
+	JWTSecret        string
+	JWTExpireHours   int
+	GithubClientID   string
+	GithubSecret     string
+	GithubAPIToken   string
+	ServerPort       int
+	CorsOrigin       string
+	AudioFilesPath   string
+	LogRetentionDays int // 日志保留天数，默认30天
 }
 
 var AppConfig *Config
@@ -33,19 +34,20 @@ func LoadConfig() {
 	}
 
 	AppConfig = &Config{
-		DBHost:         getEnv("DB_HOST", "localhost"),
-		DBPort:         getEnvAsInt("DB_PORT", 3306),
-		DBUser:         getEnv("DB_USER", "root"),
-		DBPassword:     getEnv("DB_PASSWORD", "password"),
-		DBName:         getEnv("DB_NAME", "goodnewsring"),
-		JWTSecret:      getEnv("JWT_SECRET", "your-secret-key-here"),
-		JWTExpireHours: getEnvAsInt("JWT_EXPIRE_HOURS", 24),
-		GithubClientID: getEnv("GITHUB_CLIENT_ID", ""),
-		GithubSecret:   getEnv("GITHUB_CLIENT_SECRET", ""),
-		GithubAPIToken: getEnv("GITHUB_API_TOKEN", ""),
-		ServerPort:     getEnvAsInt("SERVER_PORT", 58306),
-		CorsOrigin:     getEnv("CORS_ORIGIN", "http://localhost:58307"),
-		AudioFilesPath: getEnv("AUDIO_FILES_PATH", "./audio"),
+		DBHost:           getEnv("DB_HOST", "localhost"),
+		DBPort:           getEnvAsInt("DB_PORT", 3306),
+		DBUser:           getEnv("DB_USER", "root"),
+		DBPassword:       getEnv("DB_PASSWORD", "password"),
+		DBName:           getEnv("DB_NAME", "goodnewsring"),
+		JWTSecret:        getEnv("JWT_SECRET", "your-secret-key-here"),
+		JWTExpireHours:   getEnvAsInt("JWT_EXPIRE_HOURS", 720), // 30天 = 30 * 24 = 720小时
+		GithubClientID:   getEnv("GITHUB_CLIENT_ID", ""),
+		GithubSecret:     getEnv("GITHUB_CLIENT_SECRET", ""),
+		GithubAPIToken:   getEnv("GITHUB_API_TOKEN", ""),
+		ServerPort:       getEnvAsInt("SERVER_PORT", 58306),
+		CorsOrigin:       getEnv("CORS_ORIGIN", "http://localhost:58307"),
+		AudioFilesPath:   getEnv("AUDIO_FILES_PATH", "./audio"),
+		LogRetentionDays: getEnvAsInt("LOG_RETENTION_DAYS", 30), // 默认保留30天
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/config"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 )
@@ -73,7 +74,86 @@ func (s *TaskExecutorService) ExecuteTask(task *models.ScheduledTask) error {
 		log.Printf("保存任务日志失败: %v", err)
 	}
 
+	// 执行日志清理（无论任务成功还是失败都要清理）
+	s.cleanupOldLogs()
+
 	return err
+}
+
+// recordDetailedTaskLog 记录详细的任务日志（用于仓库级别的日志记录）
+func (s *TaskExecutorService) recordDetailedTaskLog(taskID uint, status, output, errorMsg string, startTime, endTime time.Time) {
+	taskLog := models.ScheduledTaskLog{
+		TaskID:    taskID,
+		Status:    status,
+		StartTime: startTime,
+		EndTime:   endTime,
+		Duration:  endTime.Sub(startTime).Milliseconds(),
+		Output:    output,
+		Error:     errorMsg,
+	}
+
+	if err := database.DB.Create(&taskLog).Error; err != nil {
+		log.Printf("保存详细任务日志失败: %v", err)
+	}
+}
+
+// cleanupOldLogs 清理过期的任务日志
+func (s *TaskExecutorService) cleanupOldLogs() {
+	// 获取日志保留天数配置
+	retentionDays := config.AppConfig.LogRetentionDays
+	if retentionDays <= 0 {
+		retentionDays = 30 // 默认30天
+	}
+
+	// 计算截止时间
+	cutoffTime := time.Now().AddDate(0, 0, -retentionDays)
+
+	log.Printf("开始清理 %s 之前的任务日志", cutoffTime.Format("2006-01-02 15:04:05"))
+
+	// 先统计要删除的日志数量
+	var count int64
+	if err := database.DB.Model(&models.ScheduledTaskLog{}).Where("created_at < ?", cutoffTime).Count(&count).Error; err != nil {
+		log.Printf("统计过期日志数量失败: %v", err)
+		return
+	}
+
+	if count == 0 {
+		log.Printf("没有需要清理的过期日志")
+		return
+	}
+
+	// 执行删除操作
+	result := database.DB.Where("created_at < ?", cutoffTime).Delete(&models.ScheduledTaskLog{})
+	if result.Error != nil {
+		log.Printf("清理过期日志失败: %v", result.Error)
+		return
+	}
+
+	log.Printf("成功清理 %d 条过期日志（保留期: %d 天）", result.RowsAffected, retentionDays)
+
+	// 检查日志表大小（可选的监控信息）
+	s.checkLogTableSize()
+}
+
+// checkLogTableSize 检查日志表大小
+func (s *TaskExecutorService) checkLogTableSize() {
+	var count int64
+	if err := database.DB.Model(&models.ScheduledTaskLog{}).Count(&count).Error; err != nil {
+		log.Printf("检查日志表大小失败: %v", err)
+		return
+	}
+
+	log.Printf("当前日志表记录数: %d", count)
+
+	// 如果日志数量过多，发出警告
+	if count > 1000000 { // 100万条记录
+		log.Printf("警告: 日志表记录数过多 (%d)，建议检查日志保留期配置", count)
+	}
+}
+
+// CleanupOldLogsPublic 公共的日志清理方法（用于测试和手动清理）
+func (s *TaskExecutorService) CleanupOldLogsPublic() {
+	s.cleanupOldLogs()
 }
 
 // executeGitHubSyncTask 执行GitHub同步任务
@@ -105,16 +185,28 @@ func (s *TaskExecutorService) executeGitHubSyncTask(task *models.ScheduledTask) 
 
 	// 处理每个产品的GitHub指标
 	for productID, productMetricList := range productMetrics {
+		repoStartTime := time.Now()
+
 		// 获取产品信息
 		var product models.Product
 		if err := database.DB.First(&product, productID).Error; err != nil {
 			errorCount++
 			errors = append(errors, fmt.Sprintf("获取产品 %d 信息失败: %v", productID, err))
+
+			// 记录仓库级别的错误日志
+			s.recordDetailedTaskLog(task.ID, "error",
+				fmt.Sprintf("产品 %d: 获取产品信息失败", productID),
+				fmt.Sprintf("获取产品 %d 信息失败: %v", productID, err),
+				repoStartTime, time.Now())
 			continue
 		}
 
 		if product.GithubRepo == "" {
-			continue // 跳过没有GitHub仓库的产品
+			// 记录跳过的仓库日志
+			s.recordDetailedTaskLog(task.ID, "success",
+				fmt.Sprintf("产品 %s: 跳过（无GitHub仓库配置）", product.Name),
+				"", repoStartTime, time.Now())
+			continue
 		}
 
 		// 同步GitHub数据
@@ -122,8 +214,19 @@ func (s *TaskExecutorService) executeGitHubSyncTask(task *models.ScheduledTask) 
 		if err != nil {
 			errorCount++
 			errors = append(errors, fmt.Sprintf("同步GitHub仓库 %s 失败: %v", product.GithubRepo, err))
+
+			// 记录仓库级别的错误日志
+			s.recordDetailedTaskLog(task.ID, "error",
+				fmt.Sprintf("仓库 %s: 同步失败", product.GithubRepo),
+				fmt.Sprintf("同步GitHub仓库 %s 失败: %v", product.GithubRepo, err),
+				repoStartTime, time.Now())
 			continue
 		}
+
+		// 统计当前仓库的指标处理结果
+		repoSuccessCount := 0
+		repoErrorCount := 0
+		var repoErrors []string
 
 		// 为每个指标创建报告
 		for _, metric := range productMetricList {
@@ -154,11 +257,31 @@ func (s *TaskExecutorService) executeGitHubSyncTask(task *models.ScheduledTask) 
 			metricService := NewMetricService()
 			if err := metricService.ReportMetric(report); err != nil {
 				errorCount++
-				errors = append(errors, fmt.Sprintf("保存指标 %d 数据失败: %v", metric.ID, err))
+				repoErrorCount++
+				errorMsg := fmt.Sprintf("保存指标 %s 数据失败: %v", metric.Name, err)
+				errors = append(errors, errorMsg)
+				repoErrors = append(repoErrors, errorMsg)
 			} else {
 				successCount++
+				repoSuccessCount++
 			}
 		}
+
+		// 记录仓库级别的详细日志
+		repoEndTime := time.Now()
+		status := "success"
+		var repoErrorMsg string
+
+		if repoErrorCount > 0 {
+			status = "error"
+			repoErrorMsg = fmt.Sprintf("部分指标处理失败: %v", repoErrors)
+		}
+
+		output := fmt.Sprintf("仓库 %s: 处理 %d 个指标，成功 %d 个，失败 %d 个 | Stars: %d, Forks: %d, Watchers: %d, Issues: %d, PRs: %d",
+			product.GithubRepo, len(productMetricList), repoSuccessCount, repoErrorCount,
+			repo.Stars, repo.Forks, repo.Watchers, repo.Issues, repo.PullReqs)
+
+		s.recordDetailedTaskLog(task.ID, status, output, repoErrorMsg, repoStartTime, repoEndTime)
 	}
 
 	output := fmt.Sprintf("GitHub同步完成: 成功 %d 个，失败 %d 个", successCount, errorCount)

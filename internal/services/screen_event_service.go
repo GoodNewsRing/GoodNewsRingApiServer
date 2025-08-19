@@ -1,6 +1,7 @@
 package services
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"time"
@@ -34,6 +35,68 @@ func (s *ScreenEventService) CreateScreenEvent(productID, metricID uint, eventTy
 		Change:    change,
 		IsRead:    false,
 		AudioFile: audioFile,
+	}
+
+	if err := database.DB.Create(&event).Error; err != nil {
+		return fmt.Errorf("创建大屏事件失败: %v", err)
+	}
+
+	log.Printf("创建大屏事件成功: %s", title)
+
+	// 通过WebSocket推送事件到前端
+	s.broadcastEventToWebSocket(productID, &event)
+
+	return nil
+}
+
+// CreateScreenEventWithAudioConfig 使用音频配置创建大屏事件
+func (s *ScreenEventService) CreateScreenEventWithAudioConfig(productID, metricID uint, eventType, metricName string, oldValue, newValue, change float64, audioConfig interface{}) error {
+	// 生成事件标题和消息
+	title := fmt.Sprintf("%s 增长了 %.0f", metricName, change)
+	message := fmt.Sprintf("%s 从 %.0f 增长到 %.0f，增长了 %.0f", metricName, oldValue, newValue, change)
+
+	event := models.ScreenEvent{
+		ProductID: productID,
+		MetricID:  metricID,
+		EventType: eventType,
+		Title:     title,
+		Message:   message,
+		OldValue:  oldValue,
+		NewValue:  newValue,
+		Change:    change,
+		IsRead:    false,
+	}
+
+	// 处理音频配置
+	if audioConfig != nil {
+		// 使用反射来检查类型，避免导入循环依赖
+		if configMap, ok := audioConfig.(map[string]interface{}); ok {
+			alertType, _ := configMap["alert_type"].(string)
+			hasCustom, _ := configMap["has_custom"].(bool)
+
+			if alertType == "speech" {
+				// 语音播报 - 将语音配置存储在AudioFile字段中作为JSON
+				speechText, _ := configMap["speech_text"].(string)
+				voiceType, _ := configMap["voice_type"].(string)
+
+				speechConfig := map[string]interface{}{
+					"type":       "speech",
+					"text":       speechText,
+					"voice_type": voiceType,
+					"has_custom": hasCustom,
+				}
+				if speechJSON, err := json.Marshal(speechConfig); err == nil {
+					event.AudioFile = string(speechJSON)
+				}
+			} else if alertType == "audio" {
+				// 音频播放
+				audioFile, _ := configMap["audio_file"].(string)
+				event.AudioFile = audioFile
+			}
+		} else if audioFile, ok := audioConfig.(string); ok {
+			// 兼容原有的字符串格式
+			event.AudioFile = audioFile
+		}
 	}
 
 	if err := database.DB.Create(&event).Error; err != nil {

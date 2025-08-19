@@ -3,6 +3,7 @@ package handlers
 import (
 	"net/http"
 	"os"
+	"strings"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/services"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/pkg/auth"
@@ -95,4 +96,45 @@ func (h *UserHandler) RenewApiToken(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"api_token": newToken})
+}
+
+// 刷新JWT Token
+func (h *UserHandler) RefreshJWTToken(c *gin.Context) {
+	authHeader := c.GetHeader("Authorization")
+	if authHeader == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Authorization header required"})
+		return
+	}
+
+	tokenString := strings.TrimPrefix(authHeader, "Bearer ")
+	if tokenString == authHeader {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Bearer token required"})
+		return
+	}
+
+	// 使用专门的刷新解析函数，允许过期的token
+	claims, err := auth.ParseTokenForRefresh(tokenString)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid or expired token"})
+		return
+	}
+
+	// 验证用户是否仍然存在
+	user, err := h.userService.GetUserByID(claims.UserID)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not found"})
+		return
+	}
+
+	// 生成新的JWT token
+	newToken, err := auth.GenerateToken(user.ID, user.Username)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate new token"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"token": newToken,
+		"user":  user,
+	})
 }

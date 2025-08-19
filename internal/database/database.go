@@ -54,6 +54,8 @@ func InitDB() {
 		&models.GitHubApiTokenUsageLog{},
 		&models.ScheduledTask{},
 		&models.ScheduledTaskLog{},
+		&models.ProductNotification{},
+		&models.ProductDashboardUserSettings{},
 	)
 	if err != nil {
 		log.Printf("Database migration warning: %v", err)
@@ -78,6 +80,17 @@ func InitDB() {
 			log.Printf("Failed to create github_api_token_usage_logs table: %v", err)
 		} else {
 			log.Println("github_api_token_usage_logs table created successfully")
+		}
+	}
+
+	// 强制创建ProductNotification表
+	if !DB.Migrator().HasTable(&models.ProductNotification{}) {
+		log.Println("Creating product_notifications table...")
+		err = DB.Migrator().CreateTable(&models.ProductNotification{})
+		if err != nil {
+			log.Printf("Failed to create product_notifications table: %v", err)
+		} else {
+			log.Println("product_notifications table created successfully")
 		}
 	}
 

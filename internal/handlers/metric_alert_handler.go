@@ -1,8 +1,13 @@
 package handlers
 
 import (
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -440,4 +445,67 @@ func (h *MetricAlertHandler) TestAlert(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, response)
+}
+
+// UploadAudioFile 上传自定义音频文件
+func (h *MetricAlertHandler) UploadAudioFile(c *gin.Context) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	// 获取上传的文件
+	file, err := c.FormFile("audio")
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "No file uploaded"})
+		return
+	}
+
+	// 检查文件类型
+	allowedTypes := []string{".mp3", ".wav", ".ogg", ".m4a", ".aac"}
+	ext := strings.ToLower(filepath.Ext(file.Filename))
+	isAllowed := false
+	for _, allowedType := range allowedTypes {
+		if ext == allowedType {
+			isAllowed = true
+			break
+		}
+	}
+
+	if !isAllowed {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Unsupported file type. Allowed types: mp3, wav, ogg, m4a, aac"})
+		return
+	}
+
+	// 检查文件大小（限制为10MB）
+	if file.Size > 10*1024*1024 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "File size too large. Maximum size is 10MB"})
+		return
+	}
+
+	// 创建上传目录
+	uploadDir := "uploads/audios"
+	if err := os.MkdirAll(uploadDir, 0755); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create upload directory"})
+		return
+	}
+
+	// 生成唯一文件名
+	timestamp := time.Now().Unix()
+	filename := fmt.Sprintf("%d_%d%s", userID.(uint), timestamp, ext)
+	filepath := filepath.Join(uploadDir, filename)
+
+	// 保存文件
+	if err := c.SaveUploadedFile(file, filepath); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save file"})
+		return
+	}
+
+	// 返回文件路径
+	c.JSON(http.StatusOK, gin.H{
+		"message":   "File uploaded successfully",
+		"file_path": "/" + filepath,
+		"filename":  filename,
+	})
 }

@@ -6,6 +6,9 @@ import (
 )
 
 func SetupRoutes(r *gin.Engine) {
+	// 静态文件服务
+	r.Static("/uploads", "./uploads")
+
 	// 创建处理器
 	userHandler := NewUserHandler()
 	productHandler := NewProductHandler()
@@ -24,12 +27,17 @@ func SetupRoutes(r *gin.Engine) {
 	apiTokenHandler := NewApiTokenHandler()
 	adminHandler := NewAdminHandler()
 	scheduledTaskHandler := NewScheduledTaskHandler()
+	productNotificationHandler := NewProductNotificationHandler()
+	productDashboardUserSettingsHandler := NewProductDashboardUserSettingsHandler()
 
 	// 公开路由
 	api := r.Group("/api")
 	{
 		// GitHub OAuth
 		api.GET("/auth/github/callback", userHandler.GitHubCallback)
+
+		// JWT刷新接口（公开访问，但需要有效的token）
+		api.POST("/auth/refresh", userHandler.RefreshJWTToken)
 
 		// 大屏监控数据（公开访问）
 		api.GET("/products/:id/dashboard-metrics", metricHandler.GetProductDashboardMetrics)
@@ -39,6 +47,7 @@ func SetupRoutes(r *gin.Engine) {
 
 		// 指标推送Webhook（公开访问，通过token验证）
 		api.POST("/webhooks/metrics/:token", webhookHandler.HandleMetricWebhook)
+		api.GET("/webhooks/metrics/:token", webhookHandler.HandleMetricWebhook)
 	}
 
 	// 需要JWT认证的路由
@@ -71,6 +80,19 @@ func SetupRoutes(r *gin.Engine) {
 		authenticated.POST("/products/:id/members", productHandler.AddMember)
 		authenticated.DELETE("/products/:id/members/:member_id", productHandler.RemoveMember)
 		authenticated.GET("/products/:id/webhook-url", productHandler.GetWebhookURL)
+
+		// 产品大屏用户设置相关
+		authenticated.GET("/products/:product_id/dashboard/settings", productDashboardUserSettingsHandler.GetUserSettings)
+		authenticated.PUT("/products/:product_id/dashboard/settings", productDashboardUserSettingsHandler.UpdateUserSettings)
+		authenticated.POST("/products/:product_id/dashboard/settings/reset", productDashboardUserSettingsHandler.ResetUserSettings)
+
+		// 产品通知相关
+		authenticated.GET("/products/:id/notifications", productNotificationHandler.GetProductNotifications)
+		authenticated.POST("/products/:id/notifications", productNotificationHandler.CreateNotification)
+		authenticated.GET("/notifications/:id", productNotificationHandler.GetNotificationByID)
+		authenticated.PUT("/notifications/:id", productNotificationHandler.UpdateNotification)
+		authenticated.DELETE("/notifications/:id", productNotificationHandler.DeleteNotification)
+		authenticated.POST("/notifications/:id/test", productNotificationHandler.TestNotification)
 
 		// 产品邀请相关
 		authenticated.POST("/products/:id/invitations", invitationHandler.CreateInvitation)
@@ -118,6 +140,7 @@ func SetupRoutes(r *gin.Engine) {
 		authenticated.GET("/builtin-audios", metricAlertHandler.GetBuiltinAudios)
 		authenticated.GET("/voice-types", metricAlertHandler.GetBuiltinVoiceTypes)
 		authenticated.GET("/speech-templates", metricAlertHandler.GetDefaultSpeechTemplates)
+		authenticated.POST("/upload-audio", metricAlertHandler.UploadAudioFile)
 
 		// GitHub相关
 		authenticated.POST("/github/fetch", githubHandler.FetchRepoInfo)
