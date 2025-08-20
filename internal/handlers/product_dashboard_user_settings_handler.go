@@ -41,7 +41,7 @@ func (h *ProductDashboardUserSettingsHandler) GetUserSettings(c *gin.Context) {
 	}
 
 	// 获取产品ID
-	productIDStr := c.Param("product_id")
+	productIDStr := c.Param("id")
 	productID, err := strconv.ParseUint(productIDStr, 10, 32)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的产品ID"})
@@ -87,7 +87,7 @@ func (h *ProductDashboardUserSettingsHandler) UpdateUserSettings(c *gin.Context)
 	}
 
 	// 获取产品ID
-	productIDStr := c.Param("product_id")
+	productIDStr := c.Param("id")
 	productID, err := strconv.ParseUint(productIDStr, 10, 32)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的产品ID"})
@@ -139,7 +139,7 @@ func (h *ProductDashboardUserSettingsHandler) ResetUserSettings(c *gin.Context) 
 	}
 
 	// 获取产品ID
-	productIDStr := c.Param("product_id")
+	productIDStr := c.Param("id")
 	productID, err := strconv.ParseUint(productIDStr, 10, 32)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的产品ID"})
@@ -155,12 +155,12 @@ func (h *ProductDashboardUserSettingsHandler) ResetUserSettings(c *gin.Context) 
 	// 重置为默认设置
 	defaultReq := &models.ProductDashboardUserSettingsRequest{
 		VoiceEnabled:        boolPtr(true),
-		VoiceType:          stringPtr("zh-CN-XiaoxiaoNeural"),
-		VoiceSpeed:         float32Ptr(1.0),
-		VoiceVolume:        float32Ptr(1.0),
-		ThemeID:            stringPtr("tech-blue"),
-		AutoRefresh:        boolPtr(true),
-		RefreshInterval:    intPtr(30),
+		VoiceType:           stringPtr("zh-CN-XiaoxiaoNeural"),
+		VoiceSpeed:          float32Ptr(1.0),
+		VoiceVolume:         float32Ptr(1.0),
+		ThemeID:             stringPtr("tech-blue"),
+		AutoRefresh:         boolPtr(true),
+		RefreshInterval:     intPtr(30),
 		NotificationEnabled: boolPtr(true),
 	}
 

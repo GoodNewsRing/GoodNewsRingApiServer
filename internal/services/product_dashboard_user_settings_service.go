@@ -17,10 +17,10 @@ func NewProductDashboardUserSettingsService() *ProductDashboardUserSettingsServi
 // GetUserSettings 获取用户在指定产品的大屏设置
 func (s *ProductDashboardUserSettingsService) GetUserSettings(userID, productID uint) (*models.ProductDashboardUserSettingsResponse, error) {
 	db := database.GetDB()
-	
+
 	var settings models.ProductDashboardUserSettings
 	err := db.Where("user_id = ? AND product_id = ?", userID, productID).First(&settings).Error
-	
+
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			// 如果没有找到设置，创建默认设置
@@ -28,25 +28,25 @@ func (s *ProductDashboardUserSettingsService) GetUserSettings(userID, productID 
 				UserID:              userID,
 				ProductID:           productID,
 				VoiceEnabled:        true,
-				VoiceType:          "zh-CN-XiaoxiaoNeural",
-				VoiceSpeed:         1.0,
-				VoiceVolume:        1.0,
-				ThemeID:            "tech-blue",
-				AutoRefresh:        true,
-				RefreshInterval:    30,
+				VoiceType:           "zh-CN-XiaoxiaoNeural",
+				VoiceSpeed:          1.0,
+				VoiceVolume:         1.0,
+				ThemeID:             "tech-blue",
+				AutoRefresh:         true,
+				RefreshInterval:     30,
 				NotificationEnabled: true,
 			}
-			
+
 			if err := db.Create(&defaultSettings).Error; err != nil {
 				return nil, err
 			}
-			
+
 			settings = defaultSettings
 		} else {
 			return nil, err
 		}
 	}
-	
+
 	response := &models.ProductDashboardUserSettingsResponse{
 		ID:                  settings.ID,
 		UserID:              settings.UserID,
@@ -62,17 +62,17 @@ func (s *ProductDashboardUserSettingsService) GetUserSettings(userID, productID 
 		CreatedAt:           settings.CreatedAt,
 		UpdatedAt:           settings.UpdatedAt,
 	}
-	
+
 	return response, nil
 }
 
 // UpdateUserSettings 更新用户在指定产品的大屏设置
 func (s *ProductDashboardUserSettingsService) UpdateUserSettings(userID, productID uint, req *models.ProductDashboardUserSettingsRequest) (*models.ProductDashboardUserSettingsResponse, error) {
 	db := database.GetDB()
-	
+
 	var settings models.ProductDashboardUserSettings
 	err := db.Where("user_id = ? AND product_id = ?", userID, productID).First(&settings).Error
-	
+
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			// 如果没有找到设置，创建新的设置
@@ -80,19 +80,19 @@ func (s *ProductDashboardUserSettingsService) UpdateUserSettings(userID, product
 				UserID:              userID,
 				ProductID:           productID,
 				VoiceEnabled:        true,
-				VoiceType:          "zh-CN-XiaoxiaoNeural",
-				VoiceSpeed:         1.0,
-				VoiceVolume:        1.0,
-				ThemeID:            "tech-blue",
-				AutoRefresh:        true,
-				RefreshInterval:    30,
+				VoiceType:           "zh-CN-XiaoxiaoNeural",
+				VoiceSpeed:          1.0,
+				VoiceVolume:         1.0,
+				ThemeID:             "tech-blue",
+				AutoRefresh:         true,
+				RefreshInterval:     30,
 				NotificationEnabled: true,
 			}
 		} else {
 			return nil, err
 		}
 	}
-	
+
 	// 更新字段（只更新非nil的字段）
 	if req.VoiceEnabled != nil {
 		settings.VoiceEnabled = *req.VoiceEnabled
@@ -118,7 +118,7 @@ func (s *ProductDashboardUserSettingsService) UpdateUserSettings(userID, product
 	if req.NotificationEnabled != nil {
 		settings.NotificationEnabled = *req.NotificationEnabled
 	}
-	
+
 	// 保存到数据库
 	if settings.ID == 0 {
 		// 新建记录
@@ -131,7 +131,7 @@ func (s *ProductDashboardUserSettingsService) UpdateUserSettings(userID, product
 			return nil, err
 		}
 	}
-	
+
 	response := &models.ProductDashboardUserSettingsResponse{
 		ID:                  settings.ID,
 		UserID:              settings.UserID,
@@ -147,29 +147,28 @@ func (s *ProductDashboardUserSettingsService) UpdateUserSettings(userID, product
 		CreatedAt:           settings.CreatedAt,
 		UpdatedAt:           settings.UpdatedAt,
 	}
-	
+
 	return response, nil
 }
 
 // ValidateProductAccess 验证用户是否有权限访问指定产品
 func (s *ProductDashboardUserSettingsService) ValidateProductAccess(userID, productID uint) error {
 	db := database.GetDB()
-	
+
 	var count int64
 	err := db.Table("products").
-		Select("1").
 		Joins("LEFT JOIN product_members ON products.id = product_members.product_id").
-		Where("products.id = ? AND (products.owner_id = ? OR (product_members.user_id = ? AND product_members.deleted_at IS NULL))", 
+		Where("products.id = ? AND (products.owner_id = ? OR (product_members.user_id = ? AND product_members.deleted_at IS NULL))",
 			productID, userID, userID).
 		Count(&count).Error
-	
+
 	if err != nil {
 		return err
 	}
-	
+
 	if count == 0 {
 		return errors.New("用户无权限访问该产品")
 	}
-	
+
 	return nil
 }

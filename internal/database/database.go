@@ -35,28 +35,7 @@ func InitDB() {
 	log.Println("MySQL database connected successfully")
 
 	// 自动迁移数据库表
-	err = DB.AutoMigrate(
-		&models.User{},
-		&models.Product{},
-		&models.ProductMember{},
-		&models.Message{},
-		&models.ProductInvitation{},
-		&models.Metric{},
-		&models.MetricReport{},
-		&models.MetricAlert{},
-		&models.GitHubRepo{},
-		&models.GitHubRepoHistory{},
-		&models.ScreenEvent{},
-		&models.PinnedProduct{},
-		&models.ApiToken{},
-		&models.ApiTokenUsageLog{},
-		&models.GitHubApiToken{},
-		&models.GitHubApiTokenUsageLog{},
-		&models.ScheduledTask{},
-		&models.ScheduledTaskLog{},
-		&models.ProductNotification{},
-		&models.ProductDashboardUserSettings{},
-	)
+	err = DB.AutoMigrate(models.GetAllModels()...)
 	if err != nil {
 		log.Printf("Database migration warning: %v", err)
 		// 不要因为迁移错误而停止应用，继续运行

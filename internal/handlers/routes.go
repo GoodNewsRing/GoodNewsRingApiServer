@@ -2,10 +2,16 @@ package handlers
 
 import (
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/middleware"
 	"github.com/gin-gonic/gin"
+)
+
+var (
+	routesSetupOnce       sync.Once
+	healthRouteRegistered bool
 )
 
 func SetupRoutes(r *gin.Engine) {
@@ -34,13 +40,17 @@ func SetupRoutes(r *gin.Engine) {
 	productDashboardUserSettingsHandler := NewProductDashboardUserSettingsHandler()
 
 	// 健康检查端点（公开访问）
-	r.GET("/health", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{
-			"status":    "ok",
-			"service":   "GoodNewsRingApiServer",
-			"timestamp": time.Now().Unix(),
+	// 使用 sync.Once 确保只注册一次，避免重复注册的问题
+	if !healthRouteRegistered {
+		r.GET("/health", func(c *gin.Context) {
+			c.JSON(http.StatusOK, gin.H{
+				"status":    "ok",
+				"service":   "GoodNewsRingApiServer",
+				"timestamp": time.Now().Unix(),
+			})
 		})
-	})
+		healthRouteRegistered = true
+	}
 
 	// 公开路由
 	api := r.Group("/api")

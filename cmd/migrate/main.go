@@ -32,24 +32,9 @@ func main() {
 	}
 
 	// 逐个迁移表，忽略错误
-	models := []interface{}{
-		&models.User{},
-		&models.Product{},
-		&models.ProductMember{},
-		&models.Metric{},
-		&models.MetricReport{},
-		&models.MetricAlert{},
-		&models.GitHubRepo{},
-		&models.GitHubRepoHistory{},
-		&models.ScreenEvent{},
-		&models.PinnedProduct{},
-		&models.ApiToken{},
-		&models.ApiTokenUsageLog{},
-		&models.ScheduledTask{},
-		&models.ScheduledTaskLog{},
-	}
+	modelList := models.GetAllModels()
 
-	for _, model := range models {
+	for _, model := range modelList {
 		err := database.DB.AutoMigrate(model)
 		if err != nil {
 			log.Printf("迁移表 %T 时出现警告: %v", model, err)
