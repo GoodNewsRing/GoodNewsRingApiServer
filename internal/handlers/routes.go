@@ -228,6 +228,7 @@ func SetupRoutes(r *gin.Engine) {
 		// 定时任务管理
 		admin.GET("/scheduled-tasks", scheduledTaskHandler.GetTaskList)
 		admin.GET("/scheduled-tasks/stats", scheduledTaskHandler.GetTaskStats)
+		admin.GET("/scheduled-tasks/github/logs", scheduledTaskHandler.GetGitHubTaskLogs)
 		admin.GET("/scheduled-tasks/:task_id", scheduledTaskHandler.GetTaskByID)
 		admin.GET("/scheduled-tasks/:task_id/logs", scheduledTaskHandler.GetTaskLogs)
 		admin.PUT("/scheduled-tasks/:task_id/cron", scheduledTaskHandler.UpdateTaskCron)

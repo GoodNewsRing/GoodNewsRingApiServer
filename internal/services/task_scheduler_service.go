@@ -161,11 +161,14 @@ func (s *TaskSchedulerService) executeTaskSafely(task models.ScheduledTask) {
 	}
 
 	// 更新下次执行时间
-	schedule, err := cron.ParseStandard(currentTask.CronExpr)
+	parser := cron.NewParser(cron.Second | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+	schedule, err := parser.Parse(currentTask.CronExpr)
 	if err == nil {
 		nextRun := schedule.Next(time.Now())
 		currentTask.NextRunAt = &nextRun
 		database.DB.Save(&currentTask)
+	} else {
+		log.Printf("解析cron表达式失败: %s - %v", currentTask.CronExpr, err)
 	}
 }
 

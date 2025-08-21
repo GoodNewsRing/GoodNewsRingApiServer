@@ -189,6 +189,73 @@ func (s *ScheduledTaskService) GetTaskLogs(taskID uint, page, pageSize int) (map
 	}, nil
 }
 
+// GetGitHubTaskLogs 获取所有GitHub定时任务的执行日志
+func (s *ScheduledTaskService) GetGitHubTaskLogs(page, pageSize int) (map[string]interface{}, error) {
+	// 设置默认值
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+
+	// 首先获取所有GitHub类型的定时任务
+	var githubTasks []models.ScheduledTask
+	if err := database.DB.Where("type = ?", models.TaskTypeGitHubSync).Find(&githubTasks).Error; err != nil {
+		return nil, fmt.Errorf("获取GitHub任务失败: %v", err)
+	}
+
+	if len(githubTasks) == 0 {
+		return map[string]interface{}{
+			"logs":        []models.ScheduledTaskLog{},
+			"total":       0,
+			"page":        page,
+			"page_size":   pageSize,
+			"total_pages": 0,
+		}, nil
+	}
+
+	// 提取任务ID
+	var taskIDs []uint
+	for _, task := range githubTasks {
+		taskIDs = append(taskIDs, task.ID)
+	}
+
+	// 查询这些任务的所有日志
+	query := database.DB.Model(&models.ScheduledTaskLog{}).
+		Where("task_id IN ?", taskIDs).
+		Preload("Task")
+
+	// 获取总数
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, fmt.Errorf("获取日志总数失败: %v", err)
+	}
+
+	// 分页查询
+	var logs []models.ScheduledTaskLog
+	offset := (page - 1) * pageSize
+	if err := query.Order("created_at DESC").
+		Limit(pageSize).
+		Offset(offset).
+		Find(&logs).Error; err != nil {
+		return nil, fmt.Errorf("获取日志失败: %v", err)
+	}
+
+	totalPages := int((total + int64(pageSize) - 1) / int64(pageSize))
+
+	return map[string]interface{}{
+		"logs":        logs,
+		"total":       total,
+		"page":        page,
+		"page_size":   pageSize,
+		"total_pages": totalPages,
+	}, nil
+}
+
 // InitializeDefaultTasks 初始化默认任务
 func (s *ScheduledTaskService) InitializeDefaultTasks() error {
 	// 清理旧的单个指标任务

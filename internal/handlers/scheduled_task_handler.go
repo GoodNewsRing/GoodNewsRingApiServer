@@ -97,6 +97,23 @@ func (h *ScheduledTaskHandler) GetTaskLogs(c *gin.Context) {
 	})
 }
 
+// GetGitHubTaskLogs 获取所有GitHub定时任务的执行日志
+func (h *ScheduledTaskHandler) GetGitHubTaskLogs(c *gin.Context) {
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+
+	response, err := h.taskService.GetGitHubTaskLogs(page, pageSize)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    response,
+	})
+}
+
 // UpdateTaskCron 更新任务的cron表达式
 func (h *ScheduledTaskHandler) UpdateTaskCron(c *gin.Context) {
 	taskIDStr := c.Param("task_id")
