@@ -125,6 +125,7 @@ func (r *GitHubRepo) MarkAsNotFound() {
 	r.NotFoundAt = &now
 	r.NotFoundCount++
 	r.LastCheckAt = &now
+	r.LastFetchAt = now // 设置最后抓取时间，避免零值导致的数据库错误
 }
 
 // MarkAsFound 标记仓库为可访问状态

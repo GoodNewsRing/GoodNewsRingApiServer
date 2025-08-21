@@ -9,6 +9,7 @@ import (
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 	"github.com/robfig/cron/v3"
+	"gorm.io/gorm"
 )
 
 type ScheduledTaskService struct{}
@@ -138,6 +139,42 @@ func (s *ScheduledTaskService) GetTaskStats() (map[string]interface{}, error) {
 	}, nil
 }
 
+// GetGitHubTaskStats 获取GitHub任务统计信息
+func (s *ScheduledTaskService) GetGitHubTaskStats() (map[string]interface{}, error) {
+	// 获取GitHub任务的总执行次数
+	var totalExecutions int64
+	if err := database.DB.Model(&models.ScheduledTaskLog{}).
+		Joins("JOIN scheduled_tasks ON scheduled_task_logs.task_id = scheduled_tasks.id").
+		Where("scheduled_tasks.type = ?", models.TaskTypeGitHubSync).
+		Count(&totalExecutions).Error; err != nil {
+		return nil, fmt.Errorf("获取GitHub任务总执行次数失败: %v", err)
+	}
+
+	// 获取GitHub任务的成功次数
+	var successCount int64
+	if err := database.DB.Model(&models.ScheduledTaskLog{}).
+		Joins("JOIN scheduled_tasks ON scheduled_task_logs.task_id = scheduled_tasks.id").
+		Where("scheduled_tasks.type = ? AND scheduled_task_logs.status = ?", models.TaskTypeGitHubSync, "success").
+		Count(&successCount).Error; err != nil {
+		return nil, fmt.Errorf("获取GitHub任务成功次数失败: %v", err)
+	}
+
+	// 获取GitHub任务的失败次数
+	var errorCount int64
+	if err := database.DB.Model(&models.ScheduledTaskLog{}).
+		Joins("JOIN scheduled_tasks ON scheduled_task_logs.task_id = scheduled_tasks.id").
+		Where("scheduled_tasks.type = ? AND scheduled_task_logs.status = ?", models.TaskTypeGitHubSync, "error").
+		Count(&errorCount).Error; err != nil {
+		return nil, fmt.Errorf("获取GitHub任务失败次数失败: %v", err)
+	}
+
+	return map[string]interface{}{
+		"total_executions": totalExecutions,
+		"success_count":    successCount,
+		"error_count":      errorCount,
+	}, nil
+}
+
 // GetTaskByID 获取单个任务详情
 func (s *ScheduledTaskService) GetTaskByID(taskID uint) (*models.ScheduledTask, error) {
 	var task models.ScheduledTask
@@ -202,32 +239,14 @@ func (s *ScheduledTaskService) GetGitHubTaskLogs(page, pageSize int) (map[string
 		pageSize = 100
 	}
 
-	// 首先获取所有GitHub类型的定时任务
-	var githubTasks []models.ScheduledTask
-	if err := database.DB.Where("type = ?", models.TaskTypeGitHubSync).Find(&githubTasks).Error; err != nil {
-		return nil, fmt.Errorf("获取GitHub任务失败: %v", err)
-	}
-
-	if len(githubTasks) == 0 {
-		return map[string]interface{}{
-			"logs":        []models.ScheduledTaskLog{},
-			"total":       0,
-			"page":        page,
-			"page_size":   pageSize,
-			"total_pages": 0,
-		}, nil
-	}
-
-	// 提取任务ID
-	var taskIDs []uint
-	for _, task := range githubTasks {
-		taskIDs = append(taskIDs, task.ID)
-	}
-
-	// 查询这些任务的所有日志
+	// 直接查询所有GitHub任务的日志，包括已删除任务的日志
+	// 使用JOIN查询，并使用Unscoped()来包含软删除的任务
 	query := database.DB.Model(&models.ScheduledTaskLog{}).
-		Where("task_id IN ?", taskIDs).
-		Preload("Task")
+		Joins("JOIN scheduled_tasks ON scheduled_task_logs.task_id = scheduled_tasks.id").
+		Where("scheduled_tasks.type = ?", models.TaskTypeGitHubSync).
+		Preload("Task", func(db *gorm.DB) *gorm.DB {
+			return db.Unscoped() // 包含软删除的任务
+		})
 
 	// 获取总数
 	var total int64
@@ -238,7 +257,7 @@ func (s *ScheduledTaskService) GetGitHubTaskLogs(page, pageSize int) (map[string
 	// 分页查询
 	var logs []models.ScheduledTaskLog
 	offset := (page - 1) * pageSize
-	if err := query.Order("created_at DESC").
+	if err := query.Order("scheduled_task_logs.created_at DESC").
 		Limit(pageSize).
 		Offset(offset).
 		Find(&logs).Error; err != nil {
@@ -301,6 +320,14 @@ func (s *ScheduledTaskService) createSystemDefaultTasks() error {
 			CronExpr:    "0 */5 * * * *", // 每5分钟执行一次
 			Status:      models.TaskStatusActive,
 			Config:      `{"batch_size": 10, "timeout": 300}`,
+		},
+		{
+			Name:        "日志清理任务",
+			Type:        models.TaskTypeLogCleanup,
+			Description: "自动清理一个月之前的任务执行日志",
+			CronExpr:    "0 0 2 * * *", // 每天凌晨2点执行
+			Status:      models.TaskStatusActive,
+			Config:      `{"retention_days": 30}`,
 		},
 	}
 
@@ -477,4 +504,32 @@ func (s *ScheduledTaskService) ClearTaskLogs(taskID uint) error {
 
 	log.Printf("任务 %d (%s) 的日志已清空，共删除 %d 条记录", task.ID, task.Name, result.RowsAffected)
 	return nil
+}
+
+// ClearAllGitHubTaskLogs 清空所有GitHub任务日志
+func (s *ScheduledTaskService) ClearAllGitHubTaskLogs() error {
+	// 删除所有GitHub任务的日志
+	result := database.DB.Where("task_id IN (SELECT id FROM scheduled_tasks WHERE type = ?)",
+		models.TaskTypeGitHubSync).Delete(&models.ScheduledTaskLog{})
+	if result.Error != nil {
+		return fmt.Errorf("清空GitHub任务日志失败: %v", result.Error)
+	}
+
+	log.Printf("所有GitHub任务的日志已清空，共删除 %d 条记录", result.RowsAffected)
+	return nil
+}
+
+// CleanupOldTaskLogs 清理一个月之前的任务日志
+func (s *ScheduledTaskService) CleanupOldTaskLogs() (int64, error) {
+	// 计算一个月前的时间
+	oneMonthAgo := time.Now().AddDate(0, -1, 0)
+
+	// 删除一个月之前的日志
+	result := database.DB.Where("created_at < ?", oneMonthAgo).Delete(&models.ScheduledTaskLog{})
+	if result.Error != nil {
+		return 0, fmt.Errorf("清理旧任务日志失败: %v", result.Error)
+	}
+
+	log.Printf("已清理 %d 条一个月之前的任务日志", result.RowsAffected)
+	return result.RowsAffected, nil
 }

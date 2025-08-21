@@ -73,6 +73,20 @@ func (h *ScheduledTaskHandler) GetTaskStats(c *gin.Context) {
 	})
 }
 
+// GetGitHubTaskStats 获取GitHub任务统计信息
+func (h *ScheduledTaskHandler) GetGitHubTaskStats(c *gin.Context) {
+	stats, err := h.taskService.GetGitHubTaskStats()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    stats,
+	})
+}
+
 // GetTaskLogs 获取任务执行日志
 func (h *ScheduledTaskHandler) GetTaskLogs(c *gin.Context) {
 	taskIDStr := c.Param("task_id")
@@ -180,5 +194,35 @@ func (h *ScheduledTaskHandler) ClearTaskLogs(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "任务日志清空成功",
+	})
+}
+
+// ClearAllGitHubTaskLogs 清空所有GitHub任务日志
+func (h *ScheduledTaskHandler) ClearAllGitHubTaskLogs(c *gin.Context) {
+	if err := h.taskService.ClearAllGitHubTaskLogs(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "所有GitHub任务日志清空成功",
+	})
+}
+
+// CleanupOldTaskLogs 清理旧的任务日志（一个月之前的）
+func (h *ScheduledTaskHandler) CleanupOldTaskLogs(c *gin.Context) {
+	count, err := h.taskService.CleanupOldTaskLogs()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "旧任务日志清理成功",
+		"data": map[string]interface{}{
+			"deleted_count": count,
+		},
 	})
 }

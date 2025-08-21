@@ -36,6 +36,8 @@ func (s *TaskExecutorService) ExecuteTask(task *models.ScheduledTask) error {
 		output, err = s.executeGitHubSyncTask(task)
 	case models.TaskTypeHttpPullBatch:
 		output, err = s.executeHttpPullBatchTask(task)
+	case models.TaskTypeLogCleanup:
+		output, err = s.executeLogCleanupTask(task)
 	default:
 		err = fmt.Errorf("不支持的任务类型: %s", task.Type)
 	}
@@ -450,4 +452,58 @@ func (s *TaskExecutorService) shouldPullMetric(metric *models.Metric, interval t
 
 	// 检查距离上次拉取是否已经超过间隔时间
 	return now.Sub(*metric.LastPullAt) >= interval
+}
+
+// executeLogCleanupTask 执行日志清理任务
+func (s *TaskExecutorService) executeLogCleanupTask(task *models.ScheduledTask) (string, error) {
+	// 解析任务配置
+	var config struct {
+		RetentionDays int `json:"retention_days"`
+	}
+	if err := json.Unmarshal([]byte(task.Config), &config); err != nil {
+		return "", fmt.Errorf("解析任务配置失败: %v", err)
+	}
+
+	// 设置默认保留天数
+	if config.RetentionDays <= 0 {
+		config.RetentionDays = 30 // 默认30天
+	}
+
+	// 计算截止时间
+	cutoffTime := time.Now().AddDate(0, 0, -config.RetentionDays)
+
+	log.Printf("开始清理 %s 之前的任务日志，保留期: %d 天", cutoffTime.Format("2006-01-02 15:04:05"), config.RetentionDays)
+
+	// 先统计要删除的日志数量
+	var count int64
+	if err := database.DB.Model(&models.ScheduledTaskLog{}).Where("created_at < ?", cutoffTime).Count(&count).Error; err != nil {
+		return "", fmt.Errorf("统计过期日志数量失败: %v", err)
+	}
+
+	if count == 0 {
+		return fmt.Sprintf("日志清理完成: 无需清理的日志（保留期: %d 天）", config.RetentionDays), nil
+	}
+
+	// 执行删除操作
+	result := database.DB.Where("created_at < ?", cutoffTime).Delete(&models.ScheduledTaskLog{})
+	if result.Error != nil {
+		return "", fmt.Errorf("清理过期日志失败: %v", result.Error)
+	}
+
+	output := fmt.Sprintf("日志清理完成: 成功清理 %d 条过期日志（保留期: %d 天）", result.RowsAffected, config.RetentionDays)
+	log.Printf(output)
+
+	// 检查剩余日志数量
+	var remainingCount int64
+	if err := database.DB.Model(&models.ScheduledTaskLog{}).Count(&remainingCount).Error; err == nil {
+		output += fmt.Sprintf("，剩余日志: %d 条", remainingCount)
+		log.Printf("当前日志表记录数: %d", remainingCount)
+
+		// 如果日志数量仍然过多，发出警告
+		if remainingCount > 1000000 { // 100万条记录
+			log.Printf("警告: 日志表记录数仍然过多 (%d)，建议调整日志保留期配置", remainingCount)
+		}
+	}
+
+	return output, nil
 }

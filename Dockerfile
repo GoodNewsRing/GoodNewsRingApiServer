@@ -23,6 +23,7 @@ COPY . .
 
 # 构建应用
 RUN go build -ldflags="-s -w" -o goodnewsring-api cmd/server/main.go
+RUN go build -ldflags="-s -w" -o migrate cmd/migrate/main.go
 
 # 阶段2: 运行时镜像
 FROM alpine:latest
@@ -46,6 +47,7 @@ WORKDIR /app
 
 # 从构建阶段复制二进制文件
 COPY --from=builder /app/goodnewsring-api ./
+COPY --from=builder /app/migrate ./
 
 # 复制配置文件目录（如果存在）
 COPY --from=builder /app/config ./config/
