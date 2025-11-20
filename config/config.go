@@ -22,7 +22,8 @@ type Config struct {
 	ServerPort       int
 	CorsOrigin       string
 	AudioFilesPath   string
-	LogRetentionDays int // 日志保留天数，默认30天
+	LogRetentionDays int  // 日志保留天数，默认30天
+	GuestModeEnabled bool // 是否启用游客模式，默认false
 }
 
 var AppConfig *Config
@@ -47,7 +48,8 @@ func LoadConfig() {
 		ServerPort:       getEnvAsInt("SERVER_PORT", 58306),
 		CorsOrigin:       getEnv("CORS_ORIGIN", "http://localhost:58307"),
 		AudioFilesPath:   getEnv("AUDIO_FILES_PATH", "./audio"),
-		LogRetentionDays: getEnvAsInt("LOG_RETENTION_DAYS", 30), // 默认保留30天
+		LogRetentionDays: getEnvAsInt("LOG_RETENTION_DAYS", 30),    // 默认保留30天
+		GuestModeEnabled: getEnvAsBool("GUEST_MODE_ENABLED", true), // 默认启用游客模式（方便本地开发）
 	}
 }
 
@@ -62,6 +64,15 @@ func getEnvAsInt(key string, defaultValue int) int {
 	if value := os.Getenv(key); value != "" {
 		if intValue, err := strconv.Atoi(value); err == nil {
 			return intValue
+		}
+	}
+	return defaultValue
+}
+
+func getEnvAsBool(key string, defaultValue bool) bool {
+	if value := os.Getenv(key); value != "" {
+		if boolValue, err := strconv.ParseBool(value); err == nil {
+			return boolValue
 		}
 	}
 	return defaultValue

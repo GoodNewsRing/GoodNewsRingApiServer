@@ -138,3 +138,32 @@ func (h *UserHandler) RefreshJWTToken(c *gin.Context) {
 		"user":  user,
 	})
 }
+
+// 游客模式登录
+func (h *UserHandler) GuestLogin(c *gin.Context) {
+	// 检查是否启用了游客模式
+	guestModeEnabled := os.Getenv("GUEST_MODE_ENABLED")
+	if guestModeEnabled != "true" && guestModeEnabled != "1" {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Guest mode is not enabled"})
+		return
+	}
+
+	// 获取Guest用户
+	user, err := h.userService.GetUserByUsername("Guest")
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Guest user not found, please restart the server"})
+		return
+	}
+
+	// 生成JWT token
+	token, err := auth.GenerateToken(user.ID, user.Username)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate token"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"token": token,
+		"user":  user,
+	})
+}

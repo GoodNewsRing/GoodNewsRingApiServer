@@ -38,6 +38,7 @@ func SetupRoutes(r *gin.Engine) {
 	scheduledTaskHandler := NewScheduledTaskHandler()
 	productNotificationHandler := NewProductNotificationHandler()
 	productDashboardUserSettingsHandler := NewProductDashboardUserSettingsHandler()
+	configHandler := NewConfigHandler()
 
 	// 健康检查端点（公开访问）
 	// 使用 sync.Once 确保只注册一次，避免重复注册的问题
@@ -60,6 +61,12 @@ func SetupRoutes(r *gin.Engine) {
 
 		// JWT刷新接口（公开访问，但需要有效的token）
 		api.POST("/auth/refresh", userHandler.RefreshJWTToken)
+
+		// 游客模式登录（公开访问）
+		api.POST("/auth/guest/login", userHandler.GuestLogin)
+
+		// 配置相关（公开访问）
+		api.GET("/config/guest-mode", configHandler.GetGuestModeStatus)
 
 		// 大屏监控数据（公开访问）
 		api.GET("/products/:id/dashboard-metrics", metricHandler.GetProductDashboardMetrics)

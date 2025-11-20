@@ -102,6 +102,14 @@ func (s *UserService) GetUserByApiToken(apiToken string) (*models.User, error) {
 	return &user, nil
 }
 
+func (s *UserService) GetUserByUsername(username string) (*models.User, error) {
+	var user models.User
+	if err := database.DB.Where("username = ?", username).First(&user).Error; err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
 // RenewApiToken 重新生成API Token（生成全新的Token）
 func (s *UserService) RenewApiToken(userID uint) (string, error) {
 	apiToken, err := generateApiToken()

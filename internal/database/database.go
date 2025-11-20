@@ -1,8 +1,11 @@
 package database
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/config"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
@@ -73,7 +76,59 @@ func InitDB() {
 		}
 	}
 
+	// 初始化Guest用户（如果启用了游客模式）
+	if config.AppConfig.GuestModeEnabled {
+		initGuestUser()
+	}
+
 	log.Println("Database connected and migrated successfully")
+}
+
+// initGuestUser 初始化Guest游客用户
+func initGuestUser() {
+	var existingUser models.User
+
+	// 检查Guest用户是否已存在
+	err := DB.Where("username = ?", "Guest").First(&existingUser).Error
+	if err == nil {
+		log.Println("Guest user already exists, skipping initialization")
+		return
+	}
+
+	// 生成API Token
+	apiToken, err := generateApiToken()
+	if err != nil {
+		log.Printf("Failed to generate API token for Guest user: %v", err)
+		return
+	}
+
+	now := time.Now()
+	guestUser := &models.User{
+		Username:    "Guest",
+		Email:       "guest@goodnewsring.local",
+		Avatar:      "",
+		GithubID:    "",
+		ApiToken:    apiToken,
+		IsAdmin:     false,
+		IsBanned:    false,
+		LastLoginAt: &now,
+	}
+
+	if err := DB.Create(guestUser).Error; err != nil {
+		log.Printf("Failed to create Guest user: %v", err)
+		return
+	}
+
+	log.Println("✅ Guest user created successfully for guest mode")
+}
+
+// generateApiToken 生成随机的API Token
+func generateApiToken() (string, error) {
+	bytes := make([]byte, 32)
+	if _, err := rand.Read(bytes); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(bytes), nil
 }
 
 func GetDB() *gorm.DB {
