@@ -42,6 +42,13 @@ func AuthMiddleware() gin.HandlerFunc {
 			return
 		}
 
+		// 检查用户是否被封禁
+		if user.IsBanned {
+			c.JSON(http.StatusForbidden, gin.H{"error": "User has been banned"})
+			c.Abort()
+			return
+		}
+
 		c.Set("user", user)
 		c.Set("user_id", user.ID)
 		c.Next()
@@ -60,6 +67,13 @@ func ApiTokenMiddleware() gin.HandlerFunc {
 		var user models.User
 		if err := database.DB.Where("api_token = ?", apiToken).First(&user).Error; err != nil {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid API token"})
+			c.Abort()
+			return
+		}
+
+		// 检查用户是否被封禁
+		if user.IsBanned {
+			c.JSON(http.StatusForbidden, gin.H{"error": "User has been banned"})
 			c.Abort()
 			return
 		}
@@ -103,6 +117,13 @@ func MultiLevelApiTokenMiddleware() gin.HandlerFunc {
 				return
 			}
 
+			// 检查用户是否被封禁
+			if token.User.IsBanned {
+				c.JSON(http.StatusForbidden, gin.H{"error": "User has been banned"})
+				c.Abort()
+				return
+			}
+
 			// 更新最后使用时间
 			now := time.Now()
 			database.DB.Model(&token).Update("last_used_at", now)
@@ -128,6 +149,13 @@ func MultiLevelApiTokenMiddleware() gin.HandlerFunc {
 		var user models.User
 		if err := database.DB.Where("api_token = ?", apiToken).First(&user).Error; err != nil {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid API token"})
+			c.Abort()
+			return
+		}
+
+		// 检查用户是否被封禁
+		if user.IsBanned {
+			c.JSON(http.StatusForbidden, gin.H{"error": "User has been banned"})
 			c.Abort()
 			return
 		}

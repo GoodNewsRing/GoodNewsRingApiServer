@@ -21,6 +21,37 @@ func InitDB() {
 
 	// 只使用MySQL数据库
 	log.Println("Connecting to MySQL database...")
+
+	// 先连接到MySQL服务器（不指定数据库），检查并创建数据库
+	dsnWithoutDB := fmt.Sprintf("%s:%s@tcp(%s:%d)/?charset=utf8mb4&parseTime=True&loc=Local",
+		config.AppConfig.DBUser,
+		config.AppConfig.DBPassword,
+		config.AppConfig.DBHost,
+		config.AppConfig.DBPort,
+	)
+
+	tempDB, err := gorm.Open(mysql.Open(dsnWithoutDB), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		log.Fatal("Failed to connect to MySQL server:", err)
+	}
+
+	// 自动创建数据库（如果不存在）
+	createDBSQL := fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci", config.AppConfig.DBName)
+	if err := tempDB.Exec(createDBSQL).Error; err != nil {
+		log.Printf("Warning: Failed to create database (may already exist or lack permissions): %v", err)
+	} else {
+		log.Printf("✅ Database '%s' ensured to exist", config.AppConfig.DBName)
+	}
+
+	// 关闭临时连接
+	sqlDB, _ := tempDB.DB()
+	if sqlDB != nil {
+		sqlDB.Close()
+	}
+
+	// 现在连接到指定的数据库
 	dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=utf8mb4&parseTime=True&loc=Local",
 		config.AppConfig.DBUser,
 		config.AppConfig.DBPassword,
@@ -128,7 +159,8 @@ func generateApiToken() (string, error) {
 	if _, err := rand.Read(bytes); err != nil {
 		return "", err
 	}
-	return hex.EncodeToString(bytes), nil
+	// 添加 goodnewsring- 前缀，便于识别和管理
+	return "goodnewsring-" + hex.EncodeToString(bytes), nil
 }
 
 func GetDB() *gorm.DB {

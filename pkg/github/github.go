@@ -323,7 +323,15 @@ func (c *GitHubClient) makeRequest(method, url string) (*http.Response, error) {
 			if resetTime != "" {
 				if resetTimestamp, err := strconv.ParseInt(resetTime, 10, 64); err == nil {
 					waitTime := time.Until(time.Unix(resetTimestamp, 0))
+					// 设置最大等待时间为5秒，超过则直接返回错误，避免长时间阻塞
+					maxWaitTime := 5 * time.Second
+					if waitTime > maxWaitTime {
+						log.Printf("GitHub API限速，需要等待 %v，超过最大等待时间 %v，返回错误", waitTime, maxWaitTime)
+						resp.Body.Close()
+						return nil, fmt.Errorf("GitHub API rate limit exceeded, please try again in %v", waitTime.Round(time.Second))
+					}
 					log.Printf("GitHub API限速，等待 %v 后重试", waitTime)
+					resp.Body.Close()
 					time.Sleep(waitTime + time.Second)
 					// 递归重试
 					return c.makeRequest(method, url)

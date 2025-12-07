@@ -129,5 +129,6 @@ func generateApiToken() (string, error) {
 	if _, err := rand.Read(bytes); err != nil {
 		return "", err
 	}
-	return hex.EncodeToString(bytes), nil
+	// 添加 goodnewsring- 前缀，便于识别和管理
+	return "goodnewsring-" + hex.EncodeToString(bytes), nil
 }

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 
@@ -10,16 +11,18 @@ import (
 )
 
 type MetricHandler struct {
-	metricService  *services.MetricService
-	productService *services.ProductService
-	githubService  *services.GitHubService
+	metricService   *services.MetricService
+	productService  *services.ProductService
+	githubService   *services.GitHubService
+	httpPullService *services.HttpPullService
 }
 
 func NewMetricHandler() *MetricHandler {
 	return &MetricHandler{
-		metricService:  services.NewMetricService(),
-		productService: services.NewProductService(),
-		githubService:  services.NewGitHubService(""),
+		metricService:   services.NewMetricService(),
+		productService:  services.NewProductService(),
+		githubService:   services.NewGitHubService(""),
+		httpPullService: services.NewHttpPullService(),
 	}
 }
 
@@ -686,8 +689,22 @@ func (h *MetricHandler) SyncGitHubData(c *gin.Context) {
 		return
 	}
 
+	// 解析配置，提取仓库URL
+	var config struct {
+		RepositoryUrl string `json:"repositoryUrl"`
+	}
+	if err := json.Unmarshal([]byte(metric.Config), &config); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid metric configuration"})
+		return
+	}
+
+	if config.RepositoryUrl == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "GitHub repository URL not configured"})
+		return
+	}
+
 	// 从GitHub获取仓库信息，使用产品owner的GitHub API Token
-	repo, err := h.githubService.FetchRepoInfoWithUserToken(metric.Config, metric.ProductID)
+	repo, err := h.githubService.FetchRepoInfoWithUserToken(config.RepositoryUrl, metric.ProductID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch GitHub data: " + err.Error()})
 		return
@@ -741,4 +758,92 @@ func isGitHubMetricType(metricType string) bool {
 		}
 	}
 	return false
+}
+
+// 手动触发HTTP Pull指标拉取
+func (h *MetricHandler) TriggerHttpPull(c *gin.Context) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	metricID, err := strconv.ParseUint(c.Param("metric_id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid metric ID"})
+		return
+	}
+
+	// 获取指标信息
+	metric, err := h.metricService.GetMetricByID(uint(metricID))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Metric not found"})
+		return
+	}
+
+	// 获取当前用户信息
+	userInterface, exists := c.Get("user")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	user, ok := userInterface.(models.User)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+		return
+	}
+
+	// 检查用户是否有权限操作该指标（管理员可以操作所有指标）
+	if !user.IsAdmin &&
+		!h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
+		!h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
+		return
+	}
+
+	// 检查是否是HTTP API类型的指标
+	if metric.Type != "http_api" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "This metric is not an HTTP API type"})
+		return
+	}
+
+	// 检查配置信息
+	if metric.Config == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "HTTP API configuration not found"})
+		return
+	}
+
+	// 解析配置检查是否为pull模式
+	var config struct {
+		Mode string `json:"mode"`
+	}
+	if err := json.Unmarshal([]byte(metric.Config), &config); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid metric configuration"})
+		return
+	}
+
+	if config.Mode != "pull" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "This metric is not in pull mode"})
+		return
+	}
+
+	// 触发拉取
+	if err := h.httpPullService.PullMetricData(uint(metricID)); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to pull metric data: " + err.Error()})
+		return
+	}
+
+	// 获取最新的报告数据
+	reports, err := h.metricService.GetMetricHistory(uint(metricID), 1)
+	if err == nil && len(reports) > 0 {
+		c.JSON(http.StatusOK, gin.H{
+			"message": "Metric data pulled successfully",
+			"report":  reports[0],
+		})
+	} else {
+		c.JSON(http.StatusOK, gin.H{
+			"message": "Metric data pulled successfully",
+		})
+	}
 }

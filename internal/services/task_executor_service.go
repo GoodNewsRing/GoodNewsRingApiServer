@@ -38,6 +38,8 @@ func (s *TaskExecutorService) ExecuteTask(task *models.ScheduledTask) error {
 		output, err = s.executeHttpPullBatchTask(task)
 	case models.TaskTypeLogCleanup:
 		output, err = s.executeLogCleanupTask(task)
+	case models.TaskTypeGuestDataReset:
+		output, err = s.executeGuestDataResetTask(task)
 	default:
 		err = fmt.Errorf("不支持的任务类型: %s", task.Type)
 	}
@@ -504,6 +506,119 @@ func (s *TaskExecutorService) executeLogCleanupTask(task *models.ScheduledTask) 
 			log.Printf("警告: 日志表记录数仍然过多 (%d)，建议调整日志保留期配置", remainingCount)
 		}
 	}
+
+	return output, nil
+}
+
+// executeGuestDataResetTask 执行游客数据重置任务
+func (s *TaskExecutorService) executeGuestDataResetTask(task *models.ScheduledTask) (string, error) {
+	log.Printf("开始执行游客数据重置任务")
+
+	// 查找Guest用户
+	var guestUser models.User
+	if err := database.DB.Where("username = ?", "Guest").First(&guestUser).Error; err != nil {
+		return "", fmt.Errorf("未找到Guest用户: %v", err)
+	}
+
+	log.Printf("找到Guest用户: ID=%d, Email=%s", guestUser.ID, guestUser.Email)
+
+	// 开始事务
+	tx := database.DB.Begin()
+	if tx.Error != nil {
+		return "", fmt.Errorf("开始事务失败: %v", tx.Error)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			tx.Rollback()
+		}
+	}()
+
+	var deletedProducts, deletedMetrics, deletedMembers, deletedReports int64
+
+	// 1. 查找并删除游客创建的产品（及其关联数据）
+	var guestProducts []models.Product
+	if err := tx.Where("owner_id = ?", guestUser.ID).Find(&guestProducts).Error; err != nil {
+		tx.Rollback()
+		return "", fmt.Errorf("查询游客产品失败: %v", err)
+	}
+
+	for _, product := range guestProducts {
+		// 删除产品关联的指标
+		var metricsCount int64
+		if err := tx.Model(&models.Metric{}).Where("product_id = ?", product.ID).Count(&metricsCount).Error; err == nil {
+			if err := tx.Where("product_id = ?", product.ID).Delete(&models.Metric{}).Error; err != nil {
+				tx.Rollback()
+				return "", fmt.Errorf("删除产品指标失败: %v", err)
+			}
+			deletedMetrics += metricsCount
+		}
+
+		// 删除产品团队成员关系
+		var membersCount int64
+		if err := tx.Model(&models.ProductMember{}).Where("product_id = ?", product.ID).Count(&membersCount).Error; err == nil {
+			if err := tx.Where("product_id = ?", product.ID).Delete(&models.ProductMember{}).Error; err != nil {
+				tx.Rollback()
+				return "", fmt.Errorf("删除产品成员关系失败: %v", err)
+			}
+			deletedMembers += membersCount
+		}
+
+		// 删除产品的指标上报记录
+		if err := tx.Where("product_id = ?", product.ID).Delete(&models.MetricReport{}).Error; err != nil {
+			tx.Rollback()
+			return "", fmt.Errorf("删除产品指标上报记录失败: %v", err)
+		}
+
+		// 删除产品的通知记录
+		if err := tx.Where("product_id = ?", product.ID).Delete(&models.ProductNotification{}).Error; err != nil {
+			tx.Rollback()
+			return "", fmt.Errorf("删除产品通知记录失败: %v", err)
+		}
+
+		// 删除产品本身
+		if err := tx.Delete(&product).Error; err != nil {
+			tx.Rollback()
+			return "", fmt.Errorf("删除产品失败: %v", err)
+		}
+		deletedProducts++
+	}
+
+	// 2. 删除游客作为成员的产品关系
+	var memberCount int64
+	if err := tx.Model(&models.ProductMember{}).Where("user_id = ?", guestUser.ID).Count(&memberCount).Error; err == nil {
+		if err := tx.Where("user_id = ?", guestUser.ID).Delete(&models.ProductMember{}).Error; err != nil {
+			tx.Rollback()
+			return "", fmt.Errorf("删除游客成员关系失败: %v", err)
+		}
+		deletedMembers += memberCount
+	}
+
+	// 3. 删除游客的指标上报记录
+	var reportCount int64
+	if err := tx.Model(&models.MetricReport{}).Where("reporter_id = ?", guestUser.ID).Count(&reportCount).Error; err == nil {
+		if err := tx.Where("reporter_id = ?", guestUser.ID).Delete(&models.MetricReport{}).Error; err != nil {
+			tx.Rollback()
+			return "", fmt.Errorf("删除游客指标上报记录失败: %v", err)
+		}
+		deletedReports = reportCount
+	}
+
+	// 4. 重置游客用户的最后登录时间
+	now := time.Now()
+	guestUser.LastLoginAt = &now
+	if err := tx.Save(&guestUser).Error; err != nil {
+		tx.Rollback()
+		return "", fmt.Errorf("更新游客用户信息失败: %v", err)
+	}
+
+	// 提交事务
+	if err := tx.Commit().Error; err != nil {
+		return "", fmt.Errorf("提交事务失败: %v", err)
+	}
+
+	output := fmt.Sprintf("游客数据重置完成: 删除产品 %d 个，删除指标 %d 个，删除成员关系 %d 个，删除上报记录 %d 条",
+		deletedProducts, deletedMetrics, deletedMembers, deletedReports)
+	log.Printf(output)
 
 	return output, nil
 }

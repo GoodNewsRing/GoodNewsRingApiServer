@@ -329,6 +329,14 @@ func (s *ScheduledTaskService) createSystemDefaultTasks() error {
 			Status:      models.TaskStatusActive,
 			Config:      `{"retention_days": 30}`,
 		},
+		{
+			Name:        "游客数据重置任务",
+			Type:        models.TaskTypeGuestDataReset,
+			Description: "每天零点重置游客账号的所有数据，保持体验环境干净",
+			CronExpr:    "0 0 0 * * *", // 每天零点执行
+			Status:      models.TaskStatusActive,
+			Config:      `{}`,
+		},
 	}
 
 	for _, task := range defaultTasks {

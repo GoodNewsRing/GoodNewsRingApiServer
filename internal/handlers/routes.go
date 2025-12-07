@@ -122,6 +122,7 @@ func SetupRoutes(r *gin.Engine) {
 		authenticated.PUT("/notifications/:id", productNotificationHandler.UpdateNotification)
 		authenticated.DELETE("/notifications/:id", productNotificationHandler.DeleteNotification)
 		authenticated.POST("/notifications/:id/test", productNotificationHandler.TestNotification)
+		authenticated.POST("/notifications/test-config", productNotificationHandler.TestNotificationConfig)
 
 		// 产品邀请相关
 		authenticated.POST("/products/:id/invitations", invitationHandler.CreateInvitation)
@@ -155,6 +156,7 @@ func SetupRoutes(r *gin.Engine) {
 		authenticated.PATCH("/metrics/:metric_id/status", metricHandler.ToggleMetricStatus)
 		authenticated.POST("/metrics/:metric_id/report", metricHandler.ReportMetric)
 		authenticated.POST("/metrics/:metric_id/sync-github", metricHandler.SyncGitHubData)
+		authenticated.POST("/metrics/:metric_id/trigger-pull", metricHandler.TriggerHttpPull)
 		authenticated.GET("/metrics/:metric_id/history", metricHandler.GetMetricHistory)
 		authenticated.GET("/products/:id/metrics/history", metricHandler.GetProductMetricsHistory)
 

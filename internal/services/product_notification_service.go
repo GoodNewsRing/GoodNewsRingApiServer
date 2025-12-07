@@ -153,13 +153,13 @@ func (s *ProductNotificationService) validateNotificationConfig(notification *mo
 
 	// 根据通知类型验证配置格式
 	switch notification.Type {
-	case models.NotificationTypeWechat:
-		var config models.WechatConfig
+	case models.NotificationTypeWorkWechat:
+		var config models.WorkWechatConfig
 		if err := json.Unmarshal([]byte(notification.Config), &config); err != nil {
-			return errors.New("微信通知配置格式错误")
+			return errors.New("企业微信通知配置格式错误")
 		}
 		if config.WebhookURL == "" {
-			return errors.New("微信Webhook URL不能为空")
+			return errors.New("企业微信Webhook URL不能为空")
 		}
 	case models.NotificationTypeDingTalk:
 		var config models.DingTalkConfig

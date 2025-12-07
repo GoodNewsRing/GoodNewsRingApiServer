@@ -79,7 +79,7 @@ func (s *PinnedProductService) UpdatePinnedProductsOrder(userID uint, productOrd
 	for _, item := range productOrders {
 		if err := tx.Model(&models.PinnedProduct{}).
 			Where("user_id = ? AND product_id = ?", userID, item.ProductID).
-			Update("order", item.Order).Error; err != nil {
+			Update("\"order\"", item.Order).Error; err != nil {
 			tx.Rollback()
 			return err
 		}
@@ -109,7 +109,7 @@ func (s *PinnedProductService) reorderPinnedProducts(userID uint) error {
 	// 重新设置order
 	tx := database.DB.Begin()
 	for i, pin := range pinnedProducts {
-		if err := tx.Model(&pin).Update("order", i).Error; err != nil {
+		if err := tx.Model(&pin).Update("\"order\"", i).Error; err != nil {
 			tx.Rollback()
 			return err
 		}

@@ -245,3 +245,34 @@ func (h *ProductNotificationHandler) TestNotification(c *gin.Context) {
 		"type":    notification.Type,
 	})
 }
+
+// TestNotificationConfig 测试通知配置（无需保存）
+func (h *ProductNotificationHandler) TestNotificationConfig(c *gin.Context) {
+	var req struct {
+		Type   models.NotificationType `json:"type" binding:"required"`
+		Config json.RawMessage         `json:"config" binding:"required"`
+	}
+
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})
+		return
+	}
+
+	// 创建一个临时的通知配置对象
+	tempNotification := &models.ProductNotification{
+		Type:   req.Type,
+		Config: string(req.Config),
+	}
+
+	// 发送测试通知
+	err := h.notificationService.SendTestNotification(tempNotification)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "测试通知发送失败: " + err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"message": "测试通知发送成功",
+		"type":    req.Type,
+	})
+}

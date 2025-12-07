@@ -10,10 +10,10 @@ import (
 type NotificationType string
 
 const (
-	NotificationTypeWechat    NotificationType = "wechat"    // 微信群
-	NotificationTypeDingTalk  NotificationType = "dingtalk"  // 钉钉群
-	NotificationTypeFeishu    NotificationType = "feishu"    // 飞书群
-	NotificationTypeServerChan NotificationType = "serverchan" // Server酱
+	NotificationTypeWorkWechat NotificationType = "work_wechat" // 企业微信
+	NotificationTypeDingTalk   NotificationType = "dingtalk"    // 钉钉群
+	NotificationTypeFeishu     NotificationType = "feishu"      // 飞书群
+	NotificationTypeServerChan NotificationType = "serverchan"  // Server酱
 )
 
 // ProductNotification 产品通知配置
@@ -33,9 +33,9 @@ type ProductNotification struct {
 	Product Product `json:"product" gorm:"foreignKey:ProductID"`
 }
 
-// WechatConfig 微信群通知配置
-type WechatConfig struct {
-	WebhookURL string `json:"webhook_url"` // 微信群机器人Webhook URL
+// WorkWechatConfig 企业微信通知配置
+type WorkWechatConfig struct {
+	WebhookURL string `json:"webhook_url"` // 企业微信机器人Webhook URL
 }
 
 // DingTalkConfig 钉钉群通知配置

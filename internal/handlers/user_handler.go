@@ -43,6 +43,22 @@ func (h *UserHandler) GitHubCallback(c *gin.Context) {
 		return
 	}
 
+	// 检查用户是否被封禁
+	if user.IsBanned {
+		// 重定向到前端并携带错误信息
+		frontendURL := os.Getenv("FRONTEND_URL")
+		if frontendURL == "" {
+			if c.Request.Host == "api.goodnewsring.online" || c.Request.Host == "goodnewsring.online" {
+				frontendURL = "https://goodnewsring.online"
+			} else {
+				frontendURL = "http://localhost:58307"
+			}
+		}
+		redirectURL := frontendURL + "/login?error=user_banned"
+		c.Redirect(http.StatusFound, redirectURL)
+		return
+	}
+
 	// 生成JWT token
 	token, err := auth.GenerateToken(user.ID, user.Username)
 	if err != nil {
@@ -126,6 +142,12 @@ func (h *UserHandler) RefreshJWTToken(c *gin.Context) {
 		return
 	}
 
+	// 检查用户是否被封禁
+	if user.IsBanned {
+		c.JSON(http.StatusForbidden, gin.H{"error": "User has been banned"})
+		return
+	}
+
 	// 生成新的JWT token
 	newToken, err := auth.GenerateToken(user.ID, user.Username)
 	if err != nil {
@@ -152,6 +174,12 @@ func (h *UserHandler) GuestLogin(c *gin.Context) {
 	user, err := h.userService.GetUserByUsername("Guest")
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Guest user not found, please restart the server"})
+		return
+	}
+
+	// 检查Guest用户是否被封禁
+	if user.IsBanned {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Guest user has been banned"})
 		return
 	}
 

@@ -19,9 +19,10 @@ const (
 type ScheduledTaskType string
 
 const (
-	TaskTypeGitHubSync    ScheduledTaskType = "github_sync"     // GitHub数据同步
-	TaskTypeHttpPullBatch ScheduledTaskType = "http_pull_batch" // HTTP批量拉取数据
-	TaskTypeLogCleanup    ScheduledTaskType = "log_cleanup"     // 日志清理
+	TaskTypeGitHubSync     ScheduledTaskType = "github_sync"      // GitHub数据同步
+	TaskTypeHttpPullBatch  ScheduledTaskType = "http_pull_batch"  // HTTP批量拉取数据
+	TaskTypeLogCleanup     ScheduledTaskType = "log_cleanup"      // 日志清理
+	TaskTypeGuestDataReset ScheduledTaskType = "guest_data_reset" // 游客数据重置
 )
 
 // ScheduledTask 定时任务模型
