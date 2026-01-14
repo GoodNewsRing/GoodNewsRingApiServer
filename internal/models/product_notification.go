@@ -10,10 +10,16 @@ import (
 type NotificationType string
 
 const (
-	NotificationTypeWorkWechat NotificationType = "work_wechat" // 企业微信
-	NotificationTypeDingTalk   NotificationType = "dingtalk"    // 钉钉群
-	NotificationTypeFeishu     NotificationType = "feishu"      // 飞书群
-	NotificationTypeServerChan NotificationType = "serverchan"  // Server酱
+	NotificationTypeWorkWechat  NotificationType = "work_wechat"  // 企业微信
+	NotificationTypeDingTalk    NotificationType = "dingtalk"     // 钉钉群
+	NotificationTypeFeishu      NotificationType = "feishu"       // 飞书群
+	NotificationTypeServerChan  NotificationType = "serverchan"   // Server酱
+	NotificationTypeWebHook     NotificationType = "webhook"      // 自定义 WebHook
+	NotificationTypeEmail       NotificationType = "email"        // 邮件
+	NotificationTypeTelegram    NotificationType = "telegram"     // Telegram
+	NotificationTypeSlack       NotificationType = "slack"        // Slack
+	NotificationTypeDiscord     NotificationType = "discord"      // Discord
+	NotificationTypeBrowserPush NotificationType = "browser_push" // 浏览器推送
 )
 
 // TriggerType 触发条件类型常量

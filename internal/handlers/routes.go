@@ -40,6 +40,7 @@ func SetupRoutes(r *gin.Engine) {
 	notificationRecordHandler := NewNotificationRecordHandler()
 	productDashboardUserSettingsHandler := NewProductDashboardUserSettingsHandler()
 	configHandler := NewConfigHandler()
+	scraperHandler := NewScraperHandler()
 
 	// 健康检查端点（公开访问）
 	// 使用 sync.Once 确保只注册一次，避免重复注册的问题
@@ -133,6 +134,12 @@ func SetupRoutes(r *gin.Engine) {
 		authenticated.GET("/notifications/:id/records", notificationRecordHandler.GetNotificationRecords)
 		authenticated.GET("/notifications/:id/stats", notificationRecordHandler.GetNotificationStats)
 		authenticated.GET("/notification-records/:id", notificationRecordHandler.GetRecordByID)
+
+		// HTML 采集调试相关
+		authenticated.POST("/scraper/debug", scraperHandler.DebugScraper)
+
+		// 安全验证相关
+		authenticated.POST("/security/validate-url", middleware.ValidateURLHandler)
 
 		// 产品邀请相关
 		authenticated.POST("/products/:id/invitations", invitationHandler.CreateInvitation)

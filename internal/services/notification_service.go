@@ -91,6 +91,19 @@ func (s *NotificationService) SendNotification(notification *models.ProductNotif
 		return s.sendFeishuNotification(notification, title, content)
 	case models.NotificationTypeServerChan:
 		return s.sendServerChanNotification(notification, title, content)
+	case models.NotificationTypeWebHook:
+		return s.sendWebHookNotification(notification, title, content)
+	case models.NotificationTypeEmail:
+		return s.sendEmailNotification(notification, title, content)
+	case models.NotificationTypeTelegram:
+		return s.sendTelegramNotification(notification, title, content)
+	case models.NotificationTypeSlack:
+		return s.sendSlackNotification(notification, title, content)
+	case models.NotificationTypeDiscord:
+		return s.sendDiscordNotification(notification, title, content)
+	case models.NotificationTypeBrowserPush:
+		// 浏览器推送由前端处理，后端不需要发送
+		return nil
 	default:
 		return fmt.Errorf("不支持的通知类型: %s", notification.Type)
 	}
@@ -313,6 +326,18 @@ func (s *NotificationService) getNotificationTypeName(notificationType models.No
 		return "飞书群"
 	case models.NotificationTypeServerChan:
 		return "Server酱"
+	case models.NotificationTypeWebHook:
+		return "WebHook"
+	case models.NotificationTypeEmail:
+		return "邮件"
+	case models.NotificationTypeTelegram:
+		return "Telegram"
+	case models.NotificationTypeSlack:
+		return "Slack"
+	case models.NotificationTypeDiscord:
+		return "Discord"
+	case models.NotificationTypeBrowserPush:
+		return "浏览器推送"
 	default:
 		return string(notificationType)
 	}
@@ -341,4 +366,124 @@ func (s *NotificationService) SendMetricChangeNotification(notification *models.
 		time.Now().Format("2006-01-02 15:04:05"))
 
 	return s.SendNotification(notification, title, content)
+}
+
+
+// sendWebHookNotification 发送自定义 WebHook 通知
+func (s *NotificationService) sendWebHookNotification(notification *models.ProductNotification, title, content string) error {
+	var config WebHookConfig
+	if err := json.Unmarshal([]byte(notification.Config), &config); err != nil {
+		return fmt.Errorf("解析 WebHook 配置失败: %v", err)
+	}
+
+	notifier := NewWebHookNotifier()
+	data := NotificationData{
+		MetricName:  title,
+		ProductName: "",
+		OldValue:    "",
+		NewValue:    "",
+		Change:      "",
+		Timestamp:   time.Now().Format("2006-01-02 15:04:05"),
+	}
+
+	// 如果有模板，使用模板；否则使用默认内容
+	if config.BodyTemplate == "" {
+		config.BodyTemplate = fmt.Sprintf(`{"title": "%s", "content": "%s"}`, title, content)
+	}
+
+	return notifier.Send(config, data)
+}
+
+// sendEmailNotification 发送邮件通知
+func (s *NotificationService) sendEmailNotification(notification *models.ProductNotification, title, content string) error {
+	var config EmailConfig
+	if err := json.Unmarshal([]byte(notification.Config), &config); err != nil {
+		return fmt.Errorf("解析邮件配置失败: %v", err)
+	}
+
+	// 使用通知配置中的模板，如果没有则使用默认
+	if config.SubjectTemplate == "" {
+		config.SubjectTemplate = title
+	}
+	if config.BodyTemplate == "" {
+		config.BodyTemplate = content
+	}
+
+	notifier := NewEmailNotifier()
+	data := NotificationData{
+		MetricName:  title,
+		ProductName: "",
+		Timestamp:   time.Now().Format("2006-01-02 15:04:05"),
+	}
+
+	return notifier.Send(config, data)
+}
+
+// sendTelegramNotification 发送 Telegram 通知
+func (s *NotificationService) sendTelegramNotification(notification *models.ProductNotification, title, content string) error {
+	var config TelegramConfig
+	if err := json.Unmarshal([]byte(notification.Config), &config); err != nil {
+		return fmt.Errorf("解析 Telegram 配置失败: %v", err)
+	}
+
+	// 使用通知配置中的模板，如果没有则使用默认
+	if config.MessageTemplate == "" {
+		config.MessageTemplate = fmt.Sprintf("*%s*\n\n%s", title, content)
+	}
+
+	notifier := NewTelegramNotifier()
+	data := NotificationData{
+		MetricName:  title,
+		ProductName: "",
+		Timestamp:   time.Now().Format("2006-01-02 15:04:05"),
+	}
+
+	return notifier.Send(config, data)
+}
+
+// sendSlackNotification 发送 Slack 通知
+func (s *NotificationService) sendSlackNotification(notification *models.ProductNotification, title, content string) error {
+	var config SlackConfig
+	if err := json.Unmarshal([]byte(notification.Config), &config); err != nil {
+		return fmt.Errorf("解析 Slack 配置失败: %v", err)
+	}
+
+	// 使用通知配置中的模板，如果没有则使用默认
+	if config.MessageTemplate == "" {
+		config.MessageTemplate = fmt.Sprintf("*%s*\n\n%s", title, content)
+	}
+
+	notifier := NewSlackNotifier()
+	data := NotificationData{
+		MetricName:  title,
+		ProductName: "",
+		Timestamp:   time.Now().Format("2006-01-02 15:04:05"),
+	}
+
+	return notifier.Send(config, data)
+}
+
+// sendDiscordNotification 发送 Discord 通知
+func (s *NotificationService) sendDiscordNotification(notification *models.ProductNotification, title, content string) error {
+	var config DiscordConfig
+	if err := json.Unmarshal([]byte(notification.Config), &config); err != nil {
+		return fmt.Errorf("解析 Discord 配置失败: %v", err)
+	}
+
+	// 使用通知配置中的模板，如果没有则使用默认
+	if config.EmbedTitle == "" {
+		config.EmbedTitle = title
+	}
+	if config.MessageTemplate == "" {
+		config.MessageTemplate = content
+	}
+
+	notifier := NewDiscordNotifier()
+	data := NotificationData{
+		MetricName:  title,
+		ProductName: "",
+		Timestamp:   time.Now().Format("2006-01-02 15:04:05"),
+	}
+
+	return notifier.Send(config, data)
 }
