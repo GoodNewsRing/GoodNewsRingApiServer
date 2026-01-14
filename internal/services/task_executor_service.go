@@ -533,7 +533,7 @@ func (s *TaskExecutorService) executeGuestDataResetTask(task *models.ScheduledTa
 		}
 	}()
 
-	var deletedProducts, deletedMetrics, deletedMembers, deletedReports int64
+	var deletedProducts, deletedMetrics, deletedMembers, deletedReports, deletedPinnedProducts int64
 
 	// 1. 查找并删除游客创建的产品（及其关联数据）
 	var guestProducts []models.Product
@@ -575,6 +575,16 @@ func (s *TaskExecutorService) executeGuestDataResetTask(task *models.ScheduledTa
 			return "", fmt.Errorf("删除产品通知记录失败: %v", err)
 		}
 
+		// 删除所有用户对此产品的pin记录
+		var pinnedCount int64
+		if err := tx.Model(&models.PinnedProduct{}).Where("product_id = ?", product.ID).Count(&pinnedCount).Error; err == nil {
+			if err := tx.Where("product_id = ?", product.ID).Delete(&models.PinnedProduct{}).Error; err != nil {
+				tx.Rollback()
+				return "", fmt.Errorf("删除产品pin记录失败: %v", err)
+			}
+			deletedPinnedProducts += pinnedCount
+		}
+
 		// 删除产品本身
 		if err := tx.Delete(&product).Error; err != nil {
 			tx.Rollback()
@@ -603,7 +613,17 @@ func (s *TaskExecutorService) executeGuestDataResetTask(task *models.ScheduledTa
 		deletedReports = reportCount
 	}
 
-	// 4. 重置游客用户的最后登录时间
+	// 4. 删除游客用户自己pin的产品记录
+	var guestPinnedCount int64
+	if err := tx.Model(&models.PinnedProduct{}).Where("user_id = ?", guestUser.ID).Count(&guestPinnedCount).Error; err == nil {
+		if err := tx.Where("user_id = ?", guestUser.ID).Delete(&models.PinnedProduct{}).Error; err != nil {
+			tx.Rollback()
+			return "", fmt.Errorf("删除游客pin产品记录失败: %v", err)
+		}
+		deletedPinnedProducts += guestPinnedCount
+	}
+
+	// 5. 重置游客用户的最后登录时间
 	now := time.Now()
 	guestUser.LastLoginAt = &now
 	if err := tx.Save(&guestUser).Error; err != nil {
@@ -616,8 +636,8 @@ func (s *TaskExecutorService) executeGuestDataResetTask(task *models.ScheduledTa
 		return "", fmt.Errorf("提交事务失败: %v", err)
 	}
 
-	output := fmt.Sprintf("游客数据重置完成: 删除产品 %d 个，删除指标 %d 个，删除成员关系 %d 个，删除上报记录 %d 条",
-		deletedProducts, deletedMetrics, deletedMembers, deletedReports)
+	output := fmt.Sprintf("游客数据重置完成: 删除产品 %d 个，删除指标 %d 个，删除成员关系 %d 个，删除上报记录 %d 条，删除pin记录 %d 条",
+		deletedProducts, deletedMetrics, deletedMembers, deletedReports, deletedPinnedProducts)
 	log.Printf(output)
 
 	return output, nil

@@ -3,6 +3,9 @@ package main
 import (
 	"fmt"
 	"log"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/config"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
@@ -35,6 +38,13 @@ func main() {
 
 	// 设置全局调度器实例
 	services.SetGlobalScheduler(scheduler)
+
+	// 启动通知重试工作器
+	services.StartRetryWorker()
+	log.Println("Notification retry worker started successfully")
+
+	// 设置优雅关闭
+	setupGracefulShutdown(scheduler)
 
 	// 创建Gin引擎
 	r := gin.Default()
@@ -88,4 +98,27 @@ func main() {
 	if err := r.Run(port); err != nil {
 		log.Fatal("Failed to start server:", err)
 	}
+}
+
+
+// setupGracefulShutdown 设置优雅关闭
+func setupGracefulShutdown(scheduler *services.TaskSchedulerService) {
+	go func() {
+		sigChan := make(chan os.Signal, 1)
+		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+		<-sigChan
+
+		log.Println("Shutting down gracefully...")
+
+		// 停止通知重试工作器
+		services.StopRetryWorker()
+
+		// 停止定时任务调度器
+		if scheduler != nil {
+			scheduler.Stop()
+		}
+
+		log.Println("Shutdown complete")
+		os.Exit(0)
+	}()
 }

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"encoding/json"
 	"errors"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
@@ -14,6 +15,30 @@ func NewProductDashboardUserSettingsService() *ProductDashboardUserSettingsServi
 	return &ProductDashboardUserSettingsService{}
 }
 
+// parseFavoriteThemes 解析收藏主题JSON字符串为数组
+func parseFavoriteThemes(jsonStr string) []string {
+	if jsonStr == "" {
+		return []string{}
+	}
+	var themes []string
+	if err := json.Unmarshal([]byte(jsonStr), &themes); err != nil {
+		return []string{}
+	}
+	return themes
+}
+
+// serializeFavoriteThemes 将收藏主题数组序列化为JSON字符串
+func serializeFavoriteThemes(themes []string) string {
+	if themes == nil || len(themes) == 0 {
+		return "[]"
+	}
+	data, err := json.Marshal(themes)
+	if err != nil {
+		return "[]"
+	}
+	return string(data)
+}
+
 // GetUserSettings 获取用户在指定产品的大屏设置
 func (s *ProductDashboardUserSettingsService) GetUserSettings(userID, productID uint) (*models.ProductDashboardUserSettingsResponse, error) {
 	db := database.GetDB()
@@ -25,16 +50,20 @@ func (s *ProductDashboardUserSettingsService) GetUserSettings(userID, productID 
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			// 如果没有找到设置，创建默认设置
 			defaultSettings := models.ProductDashboardUserSettings{
-				UserID:              userID,
-				ProductID:           productID,
-				VoiceEnabled:        true,
-				VoiceType:           "zh-CN-XiaoxiaoNeural",
-				VoiceSpeed:          1.0,
-				VoiceVolume:         1.0,
-				ThemeID:             "tech-blue",
-				AutoRefresh:         true,
-				RefreshInterval:     30,
-				NotificationEnabled: true,
+				UserID:                 userID,
+				ProductID:              productID,
+				VoiceEnabled:           true,
+				VoiceType:              "zh-CN-XiaoxiaoNeural",
+				VoiceSpeed:             1.0,
+				VoiceVolume:            1.0,
+				ThemeID:                "tech-blue",
+				FavoriteThemes:         "[]",
+				AutoRefresh:            true,
+				RefreshInterval:        30,
+				NotificationEnabled:    true,
+				BackgroundImageURL:     "",
+				BackgroundImageEnabled: false,
+				BackgroundOpacity:      0.3,
 			}
 
 			if err := db.Create(&defaultSettings).Error; err != nil {
@@ -48,19 +77,23 @@ func (s *ProductDashboardUserSettingsService) GetUserSettings(userID, productID 
 	}
 
 	response := &models.ProductDashboardUserSettingsResponse{
-		ID:                  settings.ID,
-		UserID:              settings.UserID,
-		ProductID:           settings.ProductID,
-		VoiceEnabled:        settings.VoiceEnabled,
-		VoiceType:           settings.VoiceType,
-		VoiceSpeed:          settings.VoiceSpeed,
-		VoiceVolume:         settings.VoiceVolume,
-		ThemeID:             settings.ThemeID,
-		AutoRefresh:         settings.AutoRefresh,
-		RefreshInterval:     settings.RefreshInterval,
-		NotificationEnabled: settings.NotificationEnabled,
-		CreatedAt:           settings.CreatedAt,
-		UpdatedAt:           settings.UpdatedAt,
+		ID:                     settings.ID,
+		UserID:                 settings.UserID,
+		ProductID:              settings.ProductID,
+		VoiceEnabled:           settings.VoiceEnabled,
+		VoiceType:              settings.VoiceType,
+		VoiceSpeed:             settings.VoiceSpeed,
+		VoiceVolume:            settings.VoiceVolume,
+		ThemeID:                settings.ThemeID,
+		FavoriteThemes:         parseFavoriteThemes(settings.FavoriteThemes),
+		AutoRefresh:            settings.AutoRefresh,
+		RefreshInterval:        settings.RefreshInterval,
+		NotificationEnabled:    settings.NotificationEnabled,
+		BackgroundImageURL:     settings.BackgroundImageURL,
+		BackgroundImageEnabled: settings.BackgroundImageEnabled,
+		BackgroundOpacity:      settings.BackgroundOpacity,
+		CreatedAt:              settings.CreatedAt,
+		UpdatedAt:              settings.UpdatedAt,
 	}
 
 	return response, nil
@@ -77,16 +110,20 @@ func (s *ProductDashboardUserSettingsService) UpdateUserSettings(userID, product
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			// 如果没有找到设置，创建新的设置
 			settings = models.ProductDashboardUserSettings{
-				UserID:              userID,
-				ProductID:           productID,
-				VoiceEnabled:        true,
-				VoiceType:           "zh-CN-XiaoxiaoNeural",
-				VoiceSpeed:          1.0,
-				VoiceVolume:         1.0,
-				ThemeID:             "tech-blue",
-				AutoRefresh:         true,
-				RefreshInterval:     30,
-				NotificationEnabled: true,
+				UserID:                 userID,
+				ProductID:              productID,
+				VoiceEnabled:           true,
+				VoiceType:              "zh-CN-XiaoxiaoNeural",
+				VoiceSpeed:             1.0,
+				VoiceVolume:            1.0,
+				ThemeID:                "tech-blue",
+				FavoriteThemes:         "[]",
+				AutoRefresh:            true,
+				RefreshInterval:        30,
+				NotificationEnabled:    true,
+				BackgroundImageURL:     "",
+				BackgroundImageEnabled: false,
+				BackgroundOpacity:      0.3,
 			}
 		} else {
 			return nil, err
@@ -109,6 +146,9 @@ func (s *ProductDashboardUserSettingsService) UpdateUserSettings(userID, product
 	if req.ThemeID != nil {
 		settings.ThemeID = *req.ThemeID
 	}
+	if req.FavoriteThemes != nil {
+		settings.FavoriteThemes = serializeFavoriteThemes(*req.FavoriteThemes)
+	}
 	if req.AutoRefresh != nil {
 		settings.AutoRefresh = *req.AutoRefresh
 	}
@@ -117,6 +157,16 @@ func (s *ProductDashboardUserSettingsService) UpdateUserSettings(userID, product
 	}
 	if req.NotificationEnabled != nil {
 		settings.NotificationEnabled = *req.NotificationEnabled
+	}
+	// 背景图片设置
+	if req.BackgroundImageURL != nil {
+		settings.BackgroundImageURL = *req.BackgroundImageURL
+	}
+	if req.BackgroundImageEnabled != nil {
+		settings.BackgroundImageEnabled = *req.BackgroundImageEnabled
+	}
+	if req.BackgroundOpacity != nil {
+		settings.BackgroundOpacity = *req.BackgroundOpacity
 	}
 
 	// 保存到数据库
@@ -133,19 +183,23 @@ func (s *ProductDashboardUserSettingsService) UpdateUserSettings(userID, product
 	}
 
 	response := &models.ProductDashboardUserSettingsResponse{
-		ID:                  settings.ID,
-		UserID:              settings.UserID,
-		ProductID:           settings.ProductID,
-		VoiceEnabled:        settings.VoiceEnabled,
-		VoiceType:           settings.VoiceType,
-		VoiceSpeed:          settings.VoiceSpeed,
-		VoiceVolume:         settings.VoiceVolume,
-		ThemeID:             settings.ThemeID,
-		AutoRefresh:         settings.AutoRefresh,
-		RefreshInterval:     settings.RefreshInterval,
-		NotificationEnabled: settings.NotificationEnabled,
-		CreatedAt:           settings.CreatedAt,
-		UpdatedAt:           settings.UpdatedAt,
+		ID:                     settings.ID,
+		UserID:                 settings.UserID,
+		ProductID:              settings.ProductID,
+		VoiceEnabled:           settings.VoiceEnabled,
+		VoiceType:              settings.VoiceType,
+		VoiceSpeed:             settings.VoiceSpeed,
+		VoiceVolume:            settings.VoiceVolume,
+		ThemeID:                settings.ThemeID,
+		FavoriteThemes:         parseFavoriteThemes(settings.FavoriteThemes),
+		AutoRefresh:            settings.AutoRefresh,
+		RefreshInterval:        settings.RefreshInterval,
+		NotificationEnabled:    settings.NotificationEnabled,
+		BackgroundImageURL:     settings.BackgroundImageURL,
+		BackgroundImageEnabled: settings.BackgroundImageEnabled,
+		BackgroundOpacity:      settings.BackgroundOpacity,
+		CreatedAt:              settings.CreatedAt,
+		UpdatedAt:              settings.UpdatedAt,
 	}
 
 	return response, nil

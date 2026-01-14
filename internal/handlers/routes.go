@@ -37,6 +37,7 @@ func SetupRoutes(r *gin.Engine) {
 	adminHandler := NewAdminHandler()
 	scheduledTaskHandler := NewScheduledTaskHandler()
 	productNotificationHandler := NewProductNotificationHandler()
+	notificationRecordHandler := NewNotificationRecordHandler()
 	productDashboardUserSettingsHandler := NewProductDashboardUserSettingsHandler()
 	configHandler := NewConfigHandler()
 
@@ -114,6 +115,9 @@ func SetupRoutes(r *gin.Engine) {
 		authenticated.GET("/products/:id/dashboard/settings", productDashboardUserSettingsHandler.GetUserSettings)
 		authenticated.PUT("/products/:id/dashboard/settings", productDashboardUserSettingsHandler.UpdateUserSettings)
 		authenticated.POST("/products/:id/dashboard/settings/reset", productDashboardUserSettingsHandler.ResetUserSettings)
+		// 大屏背景图片相关
+		authenticated.POST("/products/:id/dashboard/background-image", productDashboardUserSettingsHandler.UploadBackgroundImage)
+		authenticated.DELETE("/products/:id/dashboard/background-image", productDashboardUserSettingsHandler.DeleteBackgroundImage)
 
 		// 产品通知相关
 		authenticated.GET("/products/:id/notifications", productNotificationHandler.GetProductNotifications)
@@ -123,6 +127,12 @@ func SetupRoutes(r *gin.Engine) {
 		authenticated.DELETE("/notifications/:id", productNotificationHandler.DeleteNotification)
 		authenticated.POST("/notifications/:id/test", productNotificationHandler.TestNotification)
 		authenticated.POST("/notifications/test-config", productNotificationHandler.TestNotificationConfig)
+		authenticated.POST("/notifications/test-template", productNotificationHandler.TestTemplate)
+
+		// 通知记录相关
+		authenticated.GET("/notifications/:id/records", notificationRecordHandler.GetNotificationRecords)
+		authenticated.GET("/notifications/:id/stats", notificationRecordHandler.GetNotificationStats)
+		authenticated.GET("/notification-records/:id", notificationRecordHandler.GetRecordByID)
 
 		// 产品邀请相关
 		authenticated.POST("/products/:id/invitations", invitationHandler.CreateInvitation)

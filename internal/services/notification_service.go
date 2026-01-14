@@ -11,10 +11,68 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 )
+
+// NotificationError 通知错误类型
+type NotificationError struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable"`
+	Original  error  `json:"-"`
+}
+
+func (e *NotificationError) Error() string {
+	return e.Message
+}
+
+// NewRetryableError 创建可重试错误
+func NewRetryableError(code, message string, original error) *NotificationError {
+	return &NotificationError{
+		Code:      code,
+		Message:   message,
+		Retryable: true,
+		Original:  original,
+	}
+}
+
+// NewNonRetryableError 创建不可重试错误
+func NewNonRetryableError(code, message string, original error) *NotificationError {
+	return &NotificationError{
+		Code:      code,
+		Message:   message,
+		Retryable: false,
+		Original:  original,
+	}
+}
+
+// IsRetryableError 判断错误是否可重试
+func IsRetryableError(err error) bool {
+	if notifErr, ok := err.(*NotificationError); ok {
+		return notifErr.Retryable
+	}
+	// 对于非 NotificationError，根据错误信息判断
+	errStr := err.Error()
+	
+	// 不可重试的错误模式
+	nonRetryablePatterns := []string{
+		"解析",
+		"配置失败",
+		"invalid",
+		"不支持",
+	}
+	
+	for _, pattern := range nonRetryablePatterns {
+		if strings.Contains(strings.ToLower(errStr), strings.ToLower(pattern)) {
+			return false
+		}
+	}
+	
+	return true
+}
 
 type NotificationService struct{}
 
@@ -156,14 +214,24 @@ func (s *NotificationService) sendHTTPRequest(webhookURL string, message interfa
 
 // sendHTTPRequestWithHeaders 发送带自定义头部的HTTP请求
 func (s *NotificationService) sendHTTPRequestWithHeaders(webhookURL string, message interface{}, headers map[string]string) error {
+	// 验证 URL 格式
+	if webhookURL == "" {
+		return NewNonRetryableError("INVALID_URL", "webhook URL 不能为空", nil)
+	}
+	
+	parsedURL, err := url.Parse(webhookURL)
+	if err != nil || parsedURL.Scheme == "" || parsedURL.Host == "" {
+		return NewNonRetryableError("INVALID_URL", fmt.Sprintf("无效的 webhook URL: %s", webhookURL), err)
+	}
+
 	jsonData, err := json.Marshal(message)
 	if err != nil {
-		return fmt.Errorf("序列化消息失败: %v", err)
+		return NewNonRetryableError("SERIALIZE_ERROR", fmt.Sprintf("序列化消息失败: %v", err), err)
 	}
 
 	req, err := http.NewRequest("POST", webhookURL, bytes.NewBuffer(jsonData))
 	if err != nil {
-		return fmt.Errorf("创建请求失败: %v", err)
+		return NewNonRetryableError("REQUEST_ERROR", fmt.Sprintf("创建请求失败: %v", err), err)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -176,13 +244,23 @@ func (s *NotificationService) sendHTTPRequestWithHeaders(webhookURL string, mess
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("发送请求失败: %v", err)
+		// 网络错误通常是可重试的
+		return NewRetryableError("NETWORK_ERROR", fmt.Sprintf("发送请求失败: %v", err), err)
 	}
 	defer resp.Body.Close()
 
+	body, _ := io.ReadAll(resp.Body)
+
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("通知发送失败，状态码: %d, 响应: %s", resp.StatusCode, string(body))
+		// 根据状态码判断是否可重试
+		if resp.StatusCode >= 500 || resp.StatusCode == 429 {
+			// 5xx 服务器错误和 429 限流是可重试的
+			return NewRetryableError("SERVER_ERROR", 
+				fmt.Sprintf("通知发送失败，状态码: %d, 响应: %s", resp.StatusCode, string(body)), nil)
+		}
+		// 4xx 客户端错误（除了429）是不可重试的
+		return NewNonRetryableError("CLIENT_ERROR",
+			fmt.Sprintf("通知发送失败，状态码: %d, 响应: %s", resp.StatusCode, string(body)), nil)
 	}
 
 	return nil

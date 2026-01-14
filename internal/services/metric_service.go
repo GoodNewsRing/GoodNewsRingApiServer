@@ -284,9 +284,10 @@ func (s *MetricService) ReportMetric(report *models.MetricReport) error {
 		GlobalWebSocketBroadcaster(metric.ProductID, updateMsg)
 	}
 
-	// 发送外部通知（如果有变化）
+	// 发送外部通知（如果有变化）- 使用新的通知评估器
 	if report.Change != 0 {
-		s.sendMetricChangeNotifications(metric, report)
+		// 使用新的通知评估器，支持触发条件、静默期、重试等功能
+		SendMetricChangeNotifications(metric, report)
 	}
 
 	return nil
@@ -559,46 +560,12 @@ func (s *MetricService) generateSecureToken() (string, error) {
 	return hex.EncodeToString(bytes), nil
 }
 
-// sendMetricChangeNotifications 发送指标变更通知
+// sendMetricChangeNotifications 发送指标变更通知（已废弃，保留用于兼容）
+// 新代码应使用 SendMetricChangeNotifications 函数（在 notification_evaluator.go 中）
+// 该函数支持触发条件、静默期、重试机制等增强功能
 func (s *MetricService) sendMetricChangeNotifications(metric models.Metric, report *models.MetricReport) {
-	// 获取产品信息
-	var product models.Product
-	if err := database.DB.First(&product, metric.ProductID).Error; err != nil {
-		fmt.Printf("获取产品信息失败: %v\n", err)
-		return
-	}
-
-	// 获取该产品的所有启用的通知配置
-	var notifications []models.ProductNotification
-	if err := database.DB.Where("product_id = ? AND enabled = ?", metric.ProductID, true).Find(&notifications).Error; err != nil {
-		fmt.Printf("获取通知配置失败: %v\n", err)
-		return
-	}
-
-	if len(notifications) == 0 {
-		return // 没有配置通知
-	}
-
-	// 创建通知服务实例
-	notificationService := NewNotificationService()
-
-	// 计算旧值
-	oldValue := report.Value - report.Change
-
-	// 为每个通知配置发送通知
-	for _, notification := range notifications {
-		err := notificationService.SendMetricChangeNotification(
-			&notification,
-			product.Name,
-			metric.Name,
-			oldValue,
-			report.Value,
-			metric.Unit,
-		)
-		if err != nil {
-			fmt.Printf("发送通知失败 (配置ID: %d): %v\n", notification.ID, err)
-		}
-	}
+	// 调用新的通知评估器
+	SendMetricChangeNotifications(metric, report)
 }
 
 // 注意：以下方法已废弃，HTTP Pull任务现在由统一的批量任务处理

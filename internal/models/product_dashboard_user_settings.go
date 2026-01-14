@@ -19,7 +19,8 @@ type ProductDashboardUserSettings struct {
 	VoiceVolume  float32 `json:"voice_volume" gorm:"default:1.0"`
 
 	// 主题设置
-	ThemeID string `json:"theme_id" gorm:"type:varchar(50);default:'tech-blue'"`
+	ThemeID        string `json:"theme_id" gorm:"type:varchar(50);default:'tech-blue'"`
+	FavoriteThemes string `json:"favorite_themes" gorm:"type:text"` // JSON数组格式存储收藏的主题ID
 
 	// 显示设置
 	AutoRefresh     bool `json:"auto_refresh" gorm:"default:true"`
@@ -27,6 +28,11 @@ type ProductDashboardUserSettings struct {
 
 	// 通知设置
 	NotificationEnabled bool `json:"notification_enabled" gorm:"default:true"`
+
+	// 背景图片设置
+	BackgroundImageURL     string  `json:"background_image_url" gorm:"type:text"`
+	BackgroundImageEnabled bool    `json:"background_image_enabled" gorm:"default:false"`
+	BackgroundOpacity      float32 `json:"background_opacity" gorm:"default:0.3"`
 
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
@@ -44,14 +50,19 @@ func (ProductDashboardUserSettings) TableName() string {
 
 // ProductDashboardUserSettingsRequest 用户设置请求结构
 type ProductDashboardUserSettingsRequest struct {
-	VoiceEnabled        *bool    `json:"voice_enabled,omitempty"`
-	VoiceType           *string  `json:"voice_type,omitempty"`
-	VoiceSpeed          *float32 `json:"voice_speed,omitempty"`
-	VoiceVolume         *float32 `json:"voice_volume,omitempty"`
-	ThemeID             *string  `json:"theme_id,omitempty"`
-	AutoRefresh         *bool    `json:"auto_refresh,omitempty"`
-	RefreshInterval     *int     `json:"refresh_interval,omitempty"`
-	NotificationEnabled *bool    `json:"notification_enabled,omitempty"`
+	VoiceEnabled        *bool     `json:"voice_enabled,omitempty"`
+	VoiceType           *string   `json:"voice_type,omitempty"`
+	VoiceSpeed          *float32  `json:"voice_speed,omitempty"`
+	VoiceVolume         *float32  `json:"voice_volume,omitempty"`
+	ThemeID             *string   `json:"theme_id,omitempty"`
+	FavoriteThemes      *[]string `json:"favorite_themes,omitempty"` // 收藏的主题ID列表
+	AutoRefresh         *bool     `json:"auto_refresh,omitempty"`
+	RefreshInterval     *int      `json:"refresh_interval,omitempty"`
+	NotificationEnabled *bool     `json:"notification_enabled,omitempty"`
+	// 背景图片设置
+	BackgroundImageURL     *string  `json:"background_image_url,omitempty"`
+	BackgroundImageEnabled *bool    `json:"background_image_enabled,omitempty"`
+	BackgroundOpacity      *float32 `json:"background_opacity,omitempty"`
 }
 
 // ProductDashboardUserSettingsResponse 用户设置响应结构
@@ -64,9 +75,14 @@ type ProductDashboardUserSettingsResponse struct {
 	VoiceSpeed          float32   `json:"voice_speed"`
 	VoiceVolume         float32   `json:"voice_volume"`
 	ThemeID             string    `json:"theme_id"`
+	FavoriteThemes      []string  `json:"favorite_themes"` // 收藏的主题ID列表
 	AutoRefresh         bool      `json:"auto_refresh"`
 	RefreshInterval     int       `json:"refresh_interval"`
 	NotificationEnabled bool      `json:"notification_enabled"`
-	CreatedAt           time.Time `json:"created_at"`
-	UpdatedAt           time.Time `json:"updated_at"`
+	// 背景图片设置
+	BackgroundImageURL     string  `json:"background_image_url"`
+	BackgroundImageEnabled bool    `json:"background_image_enabled"`
+	BackgroundOpacity      float32 `json:"background_opacity"`
+	CreatedAt              time.Time `json:"created_at"`
+	UpdatedAt              time.Time `json:"updated_at"`
 }

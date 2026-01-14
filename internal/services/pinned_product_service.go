@@ -55,9 +55,12 @@ func (s *PinnedProductService) UnpinProduct(userID, productID uint) error {
 // GetUserPinnedProducts 获取用户pin的产品列表
 func (s *PinnedProductService) GetUserPinnedProducts(userID uint) ([]models.PinnedProduct, error) {
 	var pinnedProducts []models.PinnedProduct
-	err := database.DB.Preload("Product").
-		Where("user_id = ?", userID).
-		Order("\"order\" ASC").
+	// 使用Joins来确保只返回产品存在且未删除的pin记录
+	err := database.DB.
+		Joins("JOIN products ON products.id = pinned_products.product_id AND products.deleted_at IS NULL").
+		Preload("Product").
+		Where("pinned_products.user_id = ?", userID).
+		Order("pinned_products.`order` ASC").
 		Find(&pinnedProducts).Error
 	return pinnedProducts, err
 }
@@ -101,7 +104,7 @@ func (s *PinnedProductService) IsProductPinned(userID, productID uint) bool {
 func (s *PinnedProductService) reorderPinnedProducts(userID uint) error {
 	var pinnedProducts []models.PinnedProduct
 	if err := database.DB.Where("user_id = ?", userID).
-		Order("\"order\" ASC").
+		Order("`order` ASC").
 		Find(&pinnedProducts).Error; err != nil {
 		return err
 	}
@@ -109,7 +112,7 @@ func (s *PinnedProductService) reorderPinnedProducts(userID uint) error {
 	// 重新设置order
 	tx := database.DB.Begin()
 	for i, pin := range pinnedProducts {
-		if err := tx.Model(&pin).Update("\"order\"", i).Error; err != nil {
+		if err := tx.Model(&pin).Update("`order`", i).Error; err != nil {
 			tx.Rollback()
 			return err
 		}

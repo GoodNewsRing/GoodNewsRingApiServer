@@ -13,12 +13,14 @@ import (
 type ProductNotificationHandler struct {
 	service             *services.ProductNotificationService
 	notificationService *services.NotificationService
+	templateRenderer    *services.TemplateRenderer
 }
 
 func NewProductNotificationHandler() *ProductNotificationHandler {
 	return &ProductNotificationHandler{
 		service:             services.NewProductNotificationService(),
 		notificationService: services.NewNotificationService(),
+		templateRenderer:    services.NewTemplateRenderer(),
 	}
 }
 
@@ -94,11 +96,18 @@ func (h *ProductNotificationHandler) CreateNotification(c *gin.Context) {
 	}
 
 	var req struct {
-		Name        string                  `json:"name" binding:"required"`
-		Type        models.NotificationType `json:"type" binding:"required"`
-		Enabled     bool                    `json:"enabled"`
-		Config      json.RawMessage         `json:"config" binding:"required"`
-		Description string                  `json:"description"`
+		Name            string                  `json:"name" binding:"required"`
+		Type            models.NotificationType `json:"type" binding:"required"`
+		Enabled         bool                    `json:"enabled"`
+		Config          json.RawMessage         `json:"config" binding:"required"`
+		Description     string                  `json:"description"`
+		TriggerType     string                  `json:"trigger_type"`
+		TriggerThreshold float64                `json:"trigger_threshold"`
+		CooldownMinutes int                     `json:"cooldown_minutes"`
+		TitleTemplate   string                  `json:"title_template"`
+		ContentTemplate string                  `json:"content_template"`
+		MaxRetries      int                     `json:"max_retries"`
+		RetryInterval   int                     `json:"retry_interval"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -106,13 +115,55 @@ func (h *ProductNotificationHandler) CreateNotification(c *gin.Context) {
 		return
 	}
 
+	// 验证触发类型
+	if req.TriggerType != "" && req.TriggerType != models.TriggerTypeAnyChange &&
+		req.TriggerType != models.TriggerTypeAbsolute && req.TriggerType != models.TriggerTypeRelative {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的触发类型，支持: any_change, absolute, relative"})
+		return
+	}
+
+	// 验证模板语法
+	if req.TitleTemplate != "" {
+		if err := h.templateRenderer.ValidateTemplate(req.TitleTemplate); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "标题模板错误: " + err.Error()})
+			return
+		}
+	}
+	if req.ContentTemplate != "" {
+		if err := h.templateRenderer.ValidateTemplate(req.ContentTemplate); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "内容模板错误: " + err.Error()})
+			return
+		}
+	}
+
+	// 设置默认值
+	triggerType := req.TriggerType
+	if triggerType == "" {
+		triggerType = models.TriggerTypeAnyChange
+	}
+	maxRetries := req.MaxRetries
+	if maxRetries <= 0 {
+		maxRetries = 3
+	}
+	retryInterval := req.RetryInterval
+	if retryInterval <= 0 {
+		retryInterval = 30
+	}
+
 	notification := &models.ProductNotification{
-		ProductID:   uint(productID),
-		Name:        req.Name,
-		Type:        req.Type,
-		Enabled:     req.Enabled,
-		Config:      string(req.Config),
-		Description: req.Description,
+		ProductID:       uint(productID),
+		Name:            req.Name,
+		Type:            req.Type,
+		Enabled:         req.Enabled,
+		Config:          string(req.Config),
+		Description:     req.Description,
+		TriggerType:     triggerType,
+		TriggerThreshold: req.TriggerThreshold,
+		CooldownMinutes: req.CooldownMinutes,
+		TitleTemplate:   req.TitleTemplate,
+		ContentTemplate: req.ContentTemplate,
+		MaxRetries:      maxRetries,
+		RetryInterval:   retryInterval,
 	}
 
 	err = h.service.CreateNotification(notification, userID.(uint))
@@ -143,11 +194,18 @@ func (h *ProductNotificationHandler) UpdateNotification(c *gin.Context) {
 	}
 
 	var req struct {
-		Name        string                  `json:"name" binding:"required"`
-		Type        models.NotificationType `json:"type" binding:"required"`
-		Enabled     bool                    `json:"enabled"`
-		Config      json.RawMessage         `json:"config" binding:"required"`
-		Description string                  `json:"description"`
+		Name            string                  `json:"name" binding:"required"`
+		Type            models.NotificationType `json:"type" binding:"required"`
+		Enabled         bool                    `json:"enabled"`
+		Config          json.RawMessage         `json:"config" binding:"required"`
+		Description     string                  `json:"description"`
+		TriggerType     string                  `json:"trigger_type"`
+		TriggerThreshold float64                `json:"trigger_threshold"`
+		CooldownMinutes int                     `json:"cooldown_minutes"`
+		TitleTemplate   string                  `json:"title_template"`
+		ContentTemplate string                  `json:"content_template"`
+		MaxRetries      int                     `json:"max_retries"`
+		RetryInterval   int                     `json:"retry_interval"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -155,12 +213,54 @@ func (h *ProductNotificationHandler) UpdateNotification(c *gin.Context) {
 		return
 	}
 
+	// 验证触发类型
+	if req.TriggerType != "" && req.TriggerType != models.TriggerTypeAnyChange &&
+		req.TriggerType != models.TriggerTypeAbsolute && req.TriggerType != models.TriggerTypeRelative {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的触发类型，支持: any_change, absolute, relative"})
+		return
+	}
+
+	// 验证模板语法
+	if req.TitleTemplate != "" {
+		if err := h.templateRenderer.ValidateTemplate(req.TitleTemplate); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "标题模板错误: " + err.Error()})
+			return
+		}
+	}
+	if req.ContentTemplate != "" {
+		if err := h.templateRenderer.ValidateTemplate(req.ContentTemplate); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "内容模板错误: " + err.Error()})
+			return
+		}
+	}
+
+	// 设置默认值
+	triggerType := req.TriggerType
+	if triggerType == "" {
+		triggerType = models.TriggerTypeAnyChange
+	}
+	maxRetries := req.MaxRetries
+	if maxRetries <= 0 {
+		maxRetries = 3
+	}
+	retryInterval := req.RetryInterval
+	if retryInterval <= 0 {
+		retryInterval = 30
+	}
+
 	updates := &models.ProductNotification{
-		Name:        req.Name,
-		Type:        req.Type,
-		Enabled:     req.Enabled,
-		Config:      string(req.Config),
-		Description: req.Description,
+		Name:            req.Name,
+		Type:            req.Type,
+		Enabled:         req.Enabled,
+		Config:          string(req.Config),
+		Description:     req.Description,
+		TriggerType:     triggerType,
+		TriggerThreshold: req.TriggerThreshold,
+		CooldownMinutes: req.CooldownMinutes,
+		TitleTemplate:   req.TitleTemplate,
+		ContentTemplate: req.ContentTemplate,
+		MaxRetries:      maxRetries,
+		RetryInterval:   retryInterval,
 	}
 
 	err = h.service.UpdateNotification(uint(id), updates, userID.(uint))
@@ -274,5 +374,96 @@ func (h *ProductNotificationHandler) TestNotificationConfig(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"message": "测试通知发送成功",
 		"type":    req.Type,
+	})
+}
+
+// TestTemplate 测试模板渲染预览
+// POST /api/notifications/test-template
+func (h *ProductNotificationHandler) TestTemplate(c *gin.Context) {
+	var req struct {
+		TitleTemplate   string  `json:"title_template"`
+		ContentTemplate string  `json:"content_template"`
+		ProductName     string  `json:"product_name"`
+		MetricName      string  `json:"metric_name"`
+		OldValue        float64 `json:"old_value"`
+		NewValue        float64 `json:"new_value"`
+		Unit            string  `json:"unit"`
+	}
+
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})
+		return
+	}
+
+	// 验证模板语法
+	if req.TitleTemplate != "" {
+		if err := h.templateRenderer.ValidateTemplate(req.TitleTemplate); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "标题模板错误: " + err.Error()})
+			return
+		}
+	}
+	if req.ContentTemplate != "" {
+		if err := h.templateRenderer.ValidateTemplate(req.ContentTemplate); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "内容模板错误: " + err.Error()})
+			return
+		}
+	}
+
+	// 使用默认值填充空字段
+	productName := req.ProductName
+	if productName == "" {
+		productName = "示例产品"
+	}
+	metricName := req.MetricName
+	if metricName == "" {
+		metricName = "GitHub Stars"
+	}
+	oldValue := req.OldValue
+	if oldValue == 0 {
+		oldValue = 100
+	}
+	newValue := req.NewValue
+	if newValue == 0 {
+		newValue = 150
+	}
+
+	// 创建模板变量
+	vars := h.templateRenderer.CreateVariables(productName, metricName, oldValue, newValue, req.Unit)
+
+	// 渲染标题
+	titleTemplate := req.TitleTemplate
+	if titleTemplate == "" {
+		titleTemplate = h.templateRenderer.GetDefaultTitleTemplate()
+	}
+	renderedTitle, err := h.templateRenderer.RenderTemplate(titleTemplate, vars)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "标题渲染失败: " + err.Error()})
+		return
+	}
+
+	// 渲染内容
+	contentTemplate := req.ContentTemplate
+	if contentTemplate == "" {
+		contentTemplate = h.templateRenderer.GetDefaultContentTemplate()
+	}
+	renderedContent, err := h.templateRenderer.RenderTemplate(contentTemplate, vars)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "内容渲染失败: " + err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"title":   renderedTitle,
+		"content": renderedContent,
+		"variables": gin.H{
+			"product_name":   vars.ProductName,
+			"metric_name":    vars.MetricName,
+			"old_value":      vars.OldValue,
+			"new_value":      vars.NewValue,
+			"change_value":   vars.ChangeValue,
+			"change_percent": vars.ChangePercent,
+			"unit":           vars.Unit,
+			"timestamp":      vars.Timestamp,
+		},
 	})
 }

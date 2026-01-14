@@ -29,5 +29,6 @@ func GetAllModels() []interface{} {
 		&ScheduledTaskLog{},
 		&ProductNotification{},
 		&ProductDashboardUserSettings{},
+		&NotificationRecord{}, // 通知发送记录
 	}
 }
