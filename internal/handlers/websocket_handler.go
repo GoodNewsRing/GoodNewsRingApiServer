@@ -9,127 +9,123 @@ import (
 	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/services"
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/websocket"
 	"github.com/gin-gonic/gin"
-	"github.com/gorilla/websocket"
+	ws "github.com/gorilla/websocket"
 )
 
-// 初始化WebSocket广播器
-func init() {
-	services.GlobalWebSocketBroadcaster = BroadcastToProductConnections
-}
-
-var upgrader = websocket.Upgrader{
+var upgrader = ws.Upgrader{
 	CheckOrigin: func(r *http.Request) bool {
-		// 允许所有来源，生产环境中应该更严格
 		return true
 	},
+	ReadBufferSize:  1024,
+	WriteBufferSize: 1024,
 }
 
-// WebSocket连接管理器
-type ConnectionManager struct {
-	connections map[uint]map[*websocket.Conn]bool // productID -> connections
-	mutex       sync.RWMutex
-}
-
-var connManager = &ConnectionManager{
-	connections: make(map[uint]map[*websocket.Conn]bool),
-}
-
-// 添加连接
-func (cm *ConnectionManager) AddConnection(productID uint, conn *websocket.Conn) {
-	cm.mutex.Lock()
-	defer cm.mutex.Unlock()
-
-	if cm.connections[productID] == nil {
-		cm.connections[productID] = make(map[*websocket.Conn]bool)
-	}
-	cm.connections[productID][conn] = true
-
-	log.Printf("WebSocket连接已添加，产品ID: %d，当前连接数: %d", productID, len(cm.connections[productID]))
-}
-
-// 移除连接
-func (cm *ConnectionManager) RemoveConnection(productID uint, conn *websocket.Conn) {
-	cm.mutex.Lock()
-	defer cm.mutex.Unlock()
-
-	if cm.connections[productID] != nil {
-		delete(cm.connections[productID], conn)
-		if len(cm.connections[productID]) == 0 {
-			delete(cm.connections, productID)
-		}
-	}
-
-	log.Printf("WebSocket连接已移除，产品ID: %d", productID)
-}
-
-// GetConnectionManager 获取全局连接管理器
-func GetConnectionManager() *ConnectionManager {
-	return connManager
-}
-
-// BroadcastToProductConnections 全局函数，用于向指定产品的所有连接广播消息
-func BroadcastToProductConnections(productID uint, message interface{}) {
-	connManager.BroadcastToProduct(productID, message)
-}
-
-// BroadcastScreenEvent 广播大屏事件到指定产品的所有连接
-func (cm *ConnectionManager) BroadcastScreenEvent(productID uint, event map[string]interface{}) {
-	cm.BroadcastToProduct(productID, event)
-}
-
-// 广播消息到指定产品的所有连接
-func (cm *ConnectionManager) BroadcastToProduct(productID uint, message interface{}) {
-	cm.mutex.RLock()
-	defer cm.mutex.RUnlock()
-
-	connections, exists := cm.connections[productID]
-	if !exists {
-		return
-	}
-
-	messageBytes, err := json.Marshal(message)
-	if err != nil {
-		log.Printf("序列化消息失败: %v", err)
-		return
-	}
-
-	for conn := range connections {
-		err := conn.WriteMessage(websocket.TextMessage, messageBytes)
-		if err != nil {
-			log.Printf("发送WebSocket消息失败: %v", err)
-			// 连接已断开，移除它
-			delete(connections, conn)
-			conn.Close()
-		}
-	}
-}
-
+// WebSocketHandler WebSocket处理器
 type WebSocketHandler struct {
 	productService *services.ProductService
+	connManager    *websocket.ConnectionManager
+	subManager     *websocket.SubscriptionManager
+	heartbeat      *websocket.HeartbeatService
+	msgQueue       *websocket.MessageQueue
+	rateLimiter    *websocket.RateLimiter
+	stats          *websocket.StatsCollector
+	throttler      *MessageThrottler
+	mutex          sync.RWMutex
+}
+
+// MessageThrottler 消息节流器
+type MessageThrottler struct {
+	lastSent map[string]time.Time
+	limit    time.Duration
+	mutex    sync.RWMutex
+}
+
+func NewMessageThrottler(limit time.Duration) *MessageThrottler {
+	return &MessageThrottler{
+		lastSent: make(map[string]time.Time),
+		limit:    limit,
+	}
+}
+
+func (t *MessageThrottler) Allow(connectionID, messageType string) bool {
+	t.mutex.Lock()
+	defer t.mutex.Unlock()
+	key := connectionID + ":" + messageType
+	lastTime, exists := t.lastSent[key]
+	now := time.Now()
+	if !exists || now.Sub(lastTime) >= t.limit {
+		t.lastSent[key] = now
+		return true
+	}
+	return false
+}
+
+
+var globalWSHandler *WebSocketHandler
+var wsHandlerOnce sync.Once
+
+func GetGlobalWebSocketHandler() *WebSocketHandler {
+	wsHandlerOnce.Do(func() {
+		globalWSHandler = newWebSocketHandler()
+	})
+	return globalWSHandler
+}
+
+func newWebSocketHandler() *WebSocketHandler {
+	connConfig := websocket.DefaultConnectionManagerConfig()
+	connManager := websocket.NewConnectionManager(connConfig)
+	subManager := websocket.NewSubscriptionManager()
+	heartbeatConfig := websocket.DefaultHeartbeatConfig()
+	heartbeat := websocket.NewHeartbeatService(connManager, heartbeatConfig)
+	msgQueueConfig := websocket.DefaultMessageQueueConfig()
+	msgQueue := websocket.NewMessageQueue(msgQueueConfig)
+	rateLimiterConfig := websocket.DefaultRateLimiterConfig()
+	rateLimiter := websocket.NewRateLimiter(rateLimiterConfig)
+	stats := websocket.NewStatsCollector(connManager, subManager, msgQueue, rateLimiter)
+	throttler := NewMessageThrottler(100 * time.Millisecond)
+
+	handler := &WebSocketHandler{
+		productService: services.NewProductService(),
+		connManager:    connManager,
+		subManager:     subManager,
+		heartbeat:      heartbeat,
+		msgQueue:       msgQueue,
+		rateLimiter:    rateLimiter,
+		stats:          stats,
+		throttler:      throttler,
+	}
+	heartbeat.Start()
+	go handler.startQueueCleanup()
+	go handler.startRateLimiterCleanup()
+	services.GlobalWebSocketBroadcaster = handler.BroadcastToProductConnections
+	return handler
 }
 
 func NewWebSocketHandler() *WebSocketHandler {
-	return &WebSocketHandler{
-		productService: services.NewProductService(),
+	return GetGlobalWebSocketHandler()
+}
+
+func (h *WebSocketHandler) startQueueCleanup() {
+	ticker := time.NewTicker(1 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		h.msgQueue.Cleanup()
 	}
 }
 
-// 指标更新消息结构
-type MetricUpdateMessage struct {
-	Type        string    `json:"type"`
-	ProductID   uint      `json:"product_id"`
-	MetricName  string    `json:"metric_name"`
-	OldValue    int       `json:"old_value"`
-	NewValue    int       `json:"new_value"`
-	Change      int       `json:"change"`
-	Timestamp   time.Time `json:"timestamp"`
-	ProductName string    `json:"product_name"`
+func (h *WebSocketHandler) startRateLimiterCleanup() {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		h.rateLimiter.Cleanup()
+	}
 }
 
-// WebSocket连接处理
+
+// HandleProductWebSocket WebSocket连接处理
 func (h *WebSocketHandler) HandleProductWebSocket(c *gin.Context) {
-	// 获取产品ID
 	productIDStr := c.Param("id")
 	productID, err := strconv.ParseUint(productIDStr, 10, 32)
 	if err != nil {
@@ -137,102 +133,350 @@ func (h *WebSocketHandler) HandleProductWebSocket(c *gin.Context) {
 		return
 	}
 
-	// 从查询参数获取token
-	token := c.Query("token")
-	if token == "" {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Token required"})
+	// 获取客户端IP
+	clientIP := c.ClientIP()
+
+	// 速率限制检查
+	if !h.rateLimiter.Allow(clientIP) {
+		c.JSON(http.StatusTooManyRequests, gin.H{
+			"error": "Rate limit exceeded",
+			"code":  websocket.ErrorCodeRateLimitExceeded,
+		})
 		return
 	}
 
-	// 验证token（这里简化处理，实际应该使用JWT验证）
-	// TODO: 添加proper JWT验证
+	// 从查询参数获取token
+	token := c.Query("token")
+	if token == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"error": "Token required",
+			"code":  websocket.ErrorCodeInvalidToken,
+		})
+		return
+	}
+
+	// TODO: 添加JWT验证，获取userID
+	// 目前简化处理，使用固定userID
+	var userID uint = 1
 
 	// 检查产品是否存在
 	product, err := h.productService.GetProductByID(uint(productID))
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Product not found"})
+		c.JSON(http.StatusNotFound, gin.H{
+			"error": "Product not found",
+			"code":  websocket.ErrorCodeProductNotFound,
+		})
 		return
 	}
 
 	// 升级HTTP连接为WebSocket
 	conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
-		log.Printf("WebSocket升级失败: %v", err)
+		log.Printf("WebSocket upgrade failed: %v", err)
 		return
 	}
-	defer conn.Close()
 
 	// 添加连接到管理器
-	connManager.AddConnection(uint(productID), conn)
-	defer connManager.RemoveConnection(uint(productID), conn)
-
-	// 发送欢迎消息
-	welcomeMsg := map[string]interface{}{
-		"type":         "welcome",
-		"product_id":   productID,
-		"product_name": product.Name,
-		"message":      "WebSocket连接已建立",
-		"timestamp":    time.Now(),
-	}
-
-	if err := conn.WriteJSON(welcomeMsg); err != nil {
-		log.Printf("发送欢迎消息失败: %v", err)
+	connection, err := h.connManager.AddConnection(conn, userID, uint(productID))
+	if err != nil {
+		log.Printf("Failed to add connection: %v", err)
+		errMsg := websocket.NewErrorMessage(
+			websocket.ErrorCodeConnectionLimit,
+			"Connection limit exceeded",
+			nil,
+		)
+		data, _ := errMsg.Serialize()
+		conn.WriteMessage(ws.TextMessage, data)
+		conn.Close()
 		return
 	}
 
-	// 启动心跳检测
-	go h.heartbeat(conn)
+	// 发送连接确认消息
+	ackMsg := websocket.NewConnectionAckMessage(
+		connection.ID,
+		int(h.heartbeat.GetConfig().PingInterval.Seconds()),
+		100,
+	)
+	if err := h.connManager.SendToConnection(connection.ID, ackMsg); err != nil {
+		log.Printf("Failed to send connection ack: %v", err)
+	}
+
+	// 自动订阅产品
+	sub, _ := h.subManager.Subscribe(connection.ID, websocket.SubTypeProduct, uint(productID))
+	if sub != nil {
+		connection.AddSubscription(sub.ID)
+		subAck := websocket.NewSubscriptionAckMessage(sub.ID, string(websocket.SubTypeProduct), uint(productID))
+		h.connManager.SendToConnection(connection.ID, subAck)
+	}
+
+	// 重放缓冲的消息
+	h.replayQueuedMessages(connection.ID)
+
+	log.Printf("WebSocket connected: %s, product: %s (%d)", connection.ID, product.Name, productID)
+
+	// 启动消息发送协程
+	go h.writePump(connection)
 
 	// 监听客户端消息
+	h.readPump(connection, uint(productID))
+}
+
+
+// writePump 消息发送协程
+func (h *WebSocketHandler) writePump(connection *websocket.Connection) {
+	defer func() {
+		h.connManager.RemoveConnection(connection.ID)
+		h.subManager.CleanupConnection(connection.ID)
+	}()
+
 	for {
-		var msg map[string]interface{}
-		err := conn.ReadJSON(&msg)
+		select {
+		case message, ok := <-connection.SendChan:
+			if !ok {
+				connection.Conn.WriteMessage(ws.CloseMessage, []byte{})
+				return
+			}
+
+			if err := connection.Conn.WriteMessage(ws.TextMessage, message); err != nil {
+				log.Printf("Write error: %v", err)
+				return
+			}
+			h.stats.RecordMessageSent()
+
+		case <-connection.Done:
+			return
+		}
+	}
+}
+
+// readPump 消息接收协程
+func (h *WebSocketHandler) readPump(connection *websocket.Connection, productID uint) {
+	defer func() {
+		h.connManager.RemoveConnection(connection.ID)
+		h.subManager.CleanupConnection(connection.ID)
+		
+		// 将未发送的消息加入队列
+		h.queuePendingMessages(connection.ID)
+	}()
+
+	connection.Conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+	connection.Conn.SetPongHandler(func(string) error {
+		connection.Conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+		return nil
+	})
+
+	for {
+		_, message, err := connection.Conn.ReadMessage()
 		if err != nil {
-			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
-				log.Printf("WebSocket错误: %v", err)
+			if ws.IsUnexpectedCloseError(err, ws.CloseGoingAway, ws.CloseAbnormalClosure) {
+				log.Printf("Read error: %v", err)
 			}
 			break
 		}
 
-		// 处理客户端消息
-		h.handleClientMessage(uint(productID), msg)
+		h.stats.RecordMessageReceived()
+		h.connManager.IncrementMessagesReceived()
+
+		// 解析消息
+		msg, err := websocket.ParseMessage(message)
+		if err != nil {
+			log.Printf("Failed to parse message: %v", err)
+			h.stats.RecordError()
+			errMsg := websocket.NewErrorMessage(
+				websocket.ErrorCodeInvalidMessageFormat,
+				"Invalid message format",
+				nil,
+			)
+			h.connManager.SendToConnection(connection.ID, errMsg)
+			continue
+		}
+
+		// 处理消息
+		h.handleMessage(connection, msg, productID)
 	}
 }
 
-// 心跳检测
-func (h *WebSocketHandler) heartbeat(conn *websocket.Conn) {
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
+// handleMessage 处理客户端消息
+func (h *WebSocketHandler) handleMessage(connection *websocket.Connection, msg *websocket.Message, productID uint) {
+	switch msg.Type {
+	case websocket.MessageTypeHeartbeatPong:
+		h.heartbeat.HandlePong(connection.ID)
 
+	case websocket.MessageTypeSubscribe:
+		h.handleSubscribe(connection, msg)
+
+	case websocket.MessageTypeUnsubscribe:
+		h.handleUnsubscribe(connection, msg)
+
+	case websocket.MessageTypeMessageAck:
+		// 处理消息确认
+		log.Printf("Message ack received: %s", msg.MessageID)
+
+	default:
+		log.Printf("Unknown message type: %s", msg.Type)
+	}
+}
+
+// handleSubscribe 处理订阅请求
+func (h *WebSocketHandler) handleSubscribe(connection *websocket.Connection, msg *websocket.Message) {
+	subTypeStr, ok := msg.Payload["subscription_type"].(string)
+	if !ok {
+		errMsg := websocket.NewErrorMessage(
+			websocket.ErrorCodeInvalidMessageFormat,
+			"Invalid subscription_type",
+			nil,
+		)
+		h.connManager.SendToConnection(connection.ID, errMsg)
+		return
+	}
+
+	targetIDFloat, ok := msg.Payload["target_id"].(float64)
+	if !ok {
+		errMsg := websocket.NewErrorMessage(
+			websocket.ErrorCodeInvalidMessageFormat,
+			"Invalid target_id",
+			nil,
+		)
+		h.connManager.SendToConnection(connection.ID, errMsg)
+		return
+	}
+	targetID := uint(targetIDFloat)
+
+	subType := websocket.SubscriptionType(subTypeStr)
+	sub, err := h.subManager.Subscribe(connection.ID, subType, targetID)
+	if err != nil {
+		log.Printf("Subscription failed: %v", err)
+		errMsg := websocket.NewErrorMessage(
+			websocket.ErrorCodeSubscriptionFailed,
+			"Subscription failed",
+			map[string]interface{}{"error": err.Error()},
+		)
+		h.connManager.SendToConnection(connection.ID, errMsg)
+		return
+	}
+
+	connection.AddSubscription(sub.ID)
+	ackMsg := websocket.NewSubscriptionAckMessage(sub.ID, string(subType), targetID)
+	h.connManager.SendToConnection(connection.ID, ackMsg)
+	log.Printf("Subscription created: %s for connection %s", sub.ID, connection.ID)
+}
+
+// handleUnsubscribe 处理取消订阅请求
+func (h *WebSocketHandler) handleUnsubscribe(connection *websocket.Connection, msg *websocket.Message) {
+	subscriptionID, ok := msg.Payload["subscription_id"].(string)
+	if !ok {
+		errMsg := websocket.NewErrorMessage(
+			websocket.ErrorCodeInvalidMessageFormat,
+			"Invalid subscription_id",
+			nil,
+		)
+		h.connManager.SendToConnection(connection.ID, errMsg)
+		return
+	}
+
+	if err := h.subManager.Unsubscribe(subscriptionID); err != nil {
+		log.Printf("Unsubscribe failed: %v", err)
+		return
+	}
+
+	connection.RemoveSubscription(subscriptionID)
+	log.Printf("Unsubscribed: %s from connection %s", subscriptionID, connection.ID)
+}
+
+// replayQueuedMessages 重放缓冲的消息
+func (h *WebSocketHandler) replayQueuedMessages(connectionID string) {
+	messages := h.msgQueue.Dequeue(connectionID)
+	if len(messages) == 0 {
+		return
+	}
+
+	log.Printf("Replaying %d queued messages for connection %s", len(messages), connectionID)
+	for _, qm := range messages {
+		if err := h.connManager.SendToConnection(connectionID, qm.Message); err != nil {
+			log.Printf("Failed to replay message: %v", err)
+			// 重新入队
+			h.msgQueue.Enqueue(connectionID, qm.Message)
+		}
+	}
+}
+
+// queuePendingMessages 将待发送消息加入队列
+func (h *WebSocketHandler) queuePendingMessages(connectionID string) {
+	connection := h.connManager.GetConnection(connectionID)
+	if connection == nil {
+		return
+	}
+
+	// 从发送通道中取出未发送的消息
 	for {
 		select {
-		case <-ticker.C:
-			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
-				return
+		case data := <-connection.SendChan:
+			msg, err := websocket.ParseMessage(data)
+			if err != nil {
+				continue
+			}
+			h.msgQueue.Enqueue(connectionID, msg)
+		default:
+			return
+		}
+	}
+}
+
+// BroadcastToProductConnections 向产品的所有连接广播消息
+func (h *WebSocketHandler) BroadcastToProductConnections(productID uint, message interface{}) {
+	// 将旧格式消息转换为新格式
+	var msg *websocket.Message
+	
+	switch v := message.(type) {
+	case map[string]interface{}:
+		msgType, _ := v["type"].(string)
+		if msgType == "" {
+			msgType = "metric_update"
+		}
+		msg = websocket.NewMessage(websocket.MessageType(msgType), v)
+	case *websocket.Message:
+		msg = v
+	default:
+		// 尝试序列化为JSON
+		data, err := json.Marshal(message)
+		if err != nil {
+			log.Printf("Failed to marshal message: %v", err)
+			return
+		}
+		var payload map[string]interface{}
+		if err := json.Unmarshal(data, &payload); err != nil {
+			log.Printf("Failed to unmarshal message: %v", err)
+			return
+		}
+		msg = websocket.NewMessage(websocket.MessageTypeMetricUpdate, payload)
+	}
+
+	// 使用节流器
+	connections := h.connManager.GetProductConnections(productID)
+	for _, conn := range connections {
+		if h.throttler.Allow(conn.ID, string(msg.Type)) {
+			if err := h.connManager.SendToConnection(conn.ID, msg); err != nil {
+				log.Printf("Failed to send message to %s: %v", conn.ID, err)
+				// 消息入队
+				h.msgQueue.Enqueue(conn.ID, msg)
 			}
 		}
 	}
 }
 
-// 处理客户端消息
-func (h *WebSocketHandler) handleClientMessage(productID uint, msg map[string]interface{}) {
-	msgType, ok := msg["type"].(string)
-	if !ok {
-		return
-	}
 
-	switch msgType {
-	case "ping":
-		// 响应ping消息
-		pongMsg := map[string]interface{}{
-			"type":      "pong",
-			"timestamp": time.Now(),
-		}
-		connManager.BroadcastToProduct(productID, pongMsg)
-	}
+// GetConnectionStatus 获取连接状态（兼容旧接口）
+func (h *WebSocketHandler) GetConnectionStatus(c *gin.Context) {
+	stats := h.connManager.GetStats()
+	
+	c.JSON(http.StatusOK, gin.H{
+		"connections":         stats.ConnectionsByProduct,
+		"total":              stats.ActiveConnections,
+		"total_connections":  stats.TotalConnections,
+	})
 }
 
-// 模拟指标更新（用于测试）
+// SimulateMetricUpdate 模拟指标更新（兼容旧接口）
 func (h *WebSocketHandler) SimulateMetricUpdate(c *gin.Context) {
 	productIDStr := c.Param("id")
 	productID, err := strconv.ParseUint(productIDStr, 10, 32)
@@ -241,50 +485,41 @@ func (h *WebSocketHandler) SimulateMetricUpdate(c *gin.Context) {
 		return
 	}
 
-	// 获取产品信息
 	product, err := h.productService.GetProductByID(uint(productID))
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Product not found"})
 		return
 	}
 
-	// 模拟GitHub stars增加
-	oldValue := 128
-	change := 1
-	newValue := oldValue + change
+	// 创建指标更新消息
+	updateMsg := websocket.NewMetricUpdateMessage(websocket.MetricUpdatePayload{
+		MetricID:      1,
+		MetricName:    "github_stars",
+		OldValue:      128,
+		NewValue:      129,
+		Change:        1,
+		ChangePercent: 0.78,
+		ProductID:     uint(productID),
+	})
 
-	updateMsg := MetricUpdateMessage{
-		Type:        "metric_update",
-		ProductID:   uint(productID),
-		MetricName:  "github_stars",
-		OldValue:    oldValue,
-		NewValue:    newValue,
-		Change:      change,
-		Timestamp:   time.Now(),
-		ProductName: product.Name,
-	}
-
-	// 广播更新消息
-	connManager.BroadcastToProduct(uint(productID), updateMsg)
+	// 广播消息
+	h.connManager.BroadcastToProduct(uint(productID), updateMsg)
 
 	c.JSON(http.StatusOK, gin.H{
-		"message": "Metric update simulated",
-		"data":    updateMsg,
+		"message":      "Metric update simulated",
+		"product_name": product.Name,
+		"data":         updateMsg,
 	})
 }
 
-// 获取连接状态
-func (h *WebSocketHandler) GetConnectionStatus(c *gin.Context) {
-	connManager.mutex.RLock()
-	defer connManager.mutex.RUnlock()
-
-	status := make(map[string]interface{})
-	for productID, connections := range connManager.connections {
-		status[strconv.Itoa(int(productID))] = len(connections)
+// GetWebSocketStats 获取WebSocket统计信息（新接口）
+func (h *WebSocketHandler) GetWebSocketStats(c *gin.Context) {
+	stats := h.stats.GetStats()
+	
+	// 检查错误率
+	if h.stats.CheckErrorRate(10.0) {
+		log.Printf("WARNING: Error rate exceeded 10%% - Current: %.2f%%", stats.ErrorRate)
 	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"connections": status,
-		"total":       len(connManager.connections),
-	})
+	
+	c.JSON(http.StatusOK, stats)
 }

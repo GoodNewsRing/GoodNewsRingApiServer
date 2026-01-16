@@ -493,7 +493,7 @@ func (s *TaskExecutorService) executeLogCleanupTask(task *models.ScheduledTask) 
 	}
 
 	output := fmt.Sprintf("日志清理完成: 成功清理 %d 条过期日志（保留期: %d 天）", result.RowsAffected, config.RetentionDays)
-	log.Printf(output)
+	log.Printf("%s", output)
 
 	// 检查剩余日志数量
 	var remainingCount int64
@@ -638,7 +638,7 @@ func (s *TaskExecutorService) executeGuestDataResetTask(task *models.ScheduledTa
 
 	output := fmt.Sprintf("游客数据重置完成: 删除产品 %d 个，删除指标 %d 个，删除成员关系 %d 个，删除上报记录 %d 条，删除pin记录 %d 条",
 		deletedProducts, deletedMetrics, deletedMembers, deletedReports, deletedPinnedProducts)
-	log.Printf(output)
+	log.Printf("%s", output)
 
 	return output, nil
 }

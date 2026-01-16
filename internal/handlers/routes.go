@@ -237,6 +237,7 @@ func SetupRoutes(r *gin.Engine) {
 	{
 		wsApi.POST("/products/:id/simulate", wsHandler.SimulateMetricUpdate)
 		wsApi.GET("/status", wsHandler.GetConnectionStatus)
+		wsApi.GET("/stats", wsHandler.GetWebSocketStats)
 	}
 
 	// 管理员路由
