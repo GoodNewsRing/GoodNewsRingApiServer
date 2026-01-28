@@ -185,7 +185,7 @@ func (s *ScheduledTaskService) GetTaskByID(taskID uint) (*models.ScheduledTask, 
 }
 
 // GetTaskLogs 获取任务执行日志
-func (s *ScheduledTaskService) GetTaskLogs(taskID uint, page, pageSize int) (map[string]interface{}, error) {
+func (s *ScheduledTaskService) GetTaskLogs(taskID uint, page, pageSize int, logID *uint) (map[string]interface{}, error) {
 	if page <= 0 {
 		page = 1
 	}
@@ -196,19 +196,22 @@ func (s *ScheduledTaskService) GetTaskLogs(taskID uint, page, pageSize int) (map
 		pageSize = 100
 	}
 
+	query := database.DB.Model(&models.ScheduledTaskLog{}).
+		Where("task_id = ?", taskID)
+	if logID != nil {
+		query = query.Where("id = ?", *logID)
+	}
+
 	// 获取总数
 	var total int64
-	if err := database.DB.Model(&models.ScheduledTaskLog{}).
-		Where("task_id = ?", taskID).
-		Count(&total).Error; err != nil {
+	if err := query.Count(&total).Error; err != nil {
 		return nil, fmt.Errorf("获取日志总数失败: %v", err)
 	}
 
 	// 分页查询
 	var logs []models.ScheduledTaskLog
 	offset := (page - 1) * pageSize
-	if err := database.DB.Where("task_id = ?", taskID).
-		Order("created_at DESC").
+	if err := query.Order("created_at DESC").
 		Offset(offset).
 		Limit(pageSize).
 		Find(&logs).Error; err != nil {

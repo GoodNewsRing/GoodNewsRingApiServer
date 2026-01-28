@@ -96,10 +96,22 @@ func (h *ScheduledTaskHandler) GetTaskLogs(c *gin.Context) {
 		return
 	}
 
+	var logID *uint
+	logIDStr := c.Query("log_id")
+	if logIDStr != "" {
+		parsedLogID, err := strconv.ParseUint(logIDStr, 10, 32)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "日志ID格式错误"})
+			return
+		}
+		parsedLogIDUint := uint(parsedLogID)
+		logID = &parsedLogIDUint
+	}
+
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
 
-	response, err := h.taskService.GetTaskLogs(uint(taskID), page, pageSize)
+	response, err := h.taskService.GetTaskLogs(uint(taskID), page, pageSize, logID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
