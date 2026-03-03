@@ -25,9 +25,9 @@ func NewProductDashboardUserSettingsHandler() *ProductDashboardUserSettingsHandl
 	}
 }
 
-// GetUserSettings 获取用户在指定产品的大屏设置
-// @Summary 获取用户大屏设置
-// @Description 获取用户在指定产品的大屏设置
+// GetUserSettings 获取指定产品的大屏设置（产品级共享）
+// @Summary 获取产品大屏设置
+// @Description 获取指定产品的大屏设置（产品成员共享）
 // @Tags 产品大屏设置
 // @Accept json
 // @Produce json
@@ -60,7 +60,7 @@ func (h *ProductDashboardUserSettingsHandler) GetUserSettings(c *gin.Context) {
 		return
 	}
 
-	// 获取用户设置
+	// 获取产品级设置
 	settings, err := h.service.GetUserSettings(userID.(uint), uint(productID))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取设置失败: " + err.Error()})
@@ -70,9 +70,9 @@ func (h *ProductDashboardUserSettingsHandler) GetUserSettings(c *gin.Context) {
 	c.JSON(http.StatusOK, settings)
 }
 
-// UpdateUserSettings 更新用户在指定产品的大屏设置
-// @Summary 更新用户大屏设置
-// @Description 更新用户在指定产品的大屏设置
+// UpdateUserSettings 更新指定产品的大屏设置（产品级共享）
+// @Summary 更新产品大屏设置
+// @Description 更新指定产品的大屏设置（产品成员共享）
 // @Tags 产品大屏设置
 // @Accept json
 // @Produce json
@@ -113,7 +113,7 @@ func (h *ProductDashboardUserSettingsHandler) UpdateUserSettings(c *gin.Context)
 		return
 	}
 
-	// 更新用户设置
+	// 更新产品级设置
 	settings, err := h.service.UpdateUserSettings(userID.(uint), uint(productID), &req)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新设置失败: " + err.Error()})
@@ -123,9 +123,9 @@ func (h *ProductDashboardUserSettingsHandler) UpdateUserSettings(c *gin.Context)
 	c.JSON(http.StatusOK, settings)
 }
 
-// ResetUserSettings 重置用户在指定产品的大屏设置为默认值
-// @Summary 重置用户大屏设置
-// @Description 重置用户在指定产品的大屏设置为默认值
+// ResetUserSettings 重置指定产品的大屏设置为默认值（产品级共享）
+// @Summary 重置产品大屏设置
+// @Description 重置指定产品的大屏设置为默认值（产品成员共享）
 // @Tags 产品大屏设置
 // @Accept json
 // @Produce json

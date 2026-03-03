@@ -35,10 +35,10 @@ func LoadConfig() {
 	}
 
 	AppConfig = &Config{
-		DBHost:           getEnv("DB_HOST", "localhost"),
+		DBHost:           getEnv("DB_HOST", "127.0.0.1"),
 		DBPort:           getEnvAsInt("DB_PORT", 3306),
 		DBUser:           getEnv("DB_USER", "root"),
-		DBPassword:       getEnv("DB_PASSWORD", "password"),
+		DBPassword:       getEnv("DB_PASSWORD", ""),
 		DBName:           getEnv("DB_NAME", "goodnewsring"),
 		JWTSecret:        getEnv("JWT_SECRET", "your-secret-key-here"),
 		JWTExpireHours:   getEnvAsInt("JWT_EXPIRE_HOURS", 720), // 30天 = 30 * 24 = 720小时

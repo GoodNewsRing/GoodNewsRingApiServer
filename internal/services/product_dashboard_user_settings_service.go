@@ -39,18 +39,24 @@ func serializeFavoriteThemes(themes []string) string {
 	return string(data)
 }
 
-// GetUserSettings 获取用户在指定产品的大屏设置
+// GetUserSettings 获取指定产品的大屏设置（产品级共享配置）
 func (s *ProductDashboardUserSettingsService) GetUserSettings(userID, productID uint) (*models.ProductDashboardUserSettingsResponse, error) {
 	db := database.GetDB()
 
 	var settings models.ProductDashboardUserSettings
-	err := db.Where("user_id = ? AND product_id = ?", userID, productID).First(&settings).Error
+	// 产品级配置：同一产品所有有权限用户共享同一条设置记录
+	err := db.Where("product_id = ?", productID).Order("updated_at DESC").First(&settings).Error
 
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			// 如果没有找到设置，创建默认设置
+			// 如果没有找到设置，创建产品级默认设置
+			ownerID, ownerErr := s.getProductOwnerID(db, productID)
+			if ownerErr != nil {
+				ownerID = userID
+			}
+
 			defaultSettings := models.ProductDashboardUserSettings{
-				UserID:                 userID,
+				UserID:                 ownerID,
 				ProductID:              productID,
 				VoiceEnabled:           true,
 				VoiceType:              "zh-CN-XiaoxiaoNeural",
@@ -99,18 +105,24 @@ func (s *ProductDashboardUserSettingsService) GetUserSettings(userID, productID 
 	return response, nil
 }
 
-// UpdateUserSettings 更新用户在指定产品的大屏设置
+// UpdateUserSettings 更新指定产品的大屏设置（产品级共享配置）
 func (s *ProductDashboardUserSettingsService) UpdateUserSettings(userID, productID uint, req *models.ProductDashboardUserSettingsRequest) (*models.ProductDashboardUserSettingsResponse, error) {
 	db := database.GetDB()
 
 	var settings models.ProductDashboardUserSettings
-	err := db.Where("user_id = ? AND product_id = ?", userID, productID).First(&settings).Error
+	// 产品级配置：同一产品所有有权限用户共享同一条设置记录
+	err := db.Where("product_id = ?", productID).Order("updated_at DESC").First(&settings).Error
 
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			// 如果没有找到设置，创建新的设置
+			// 如果没有找到设置，创建新的产品级设置
+			ownerID, ownerErr := s.getProductOwnerID(db, productID)
+			if ownerErr != nil {
+				ownerID = userID
+			}
+
 			settings = models.ProductDashboardUserSettings{
-				UserID:                 userID,
+				UserID:                 ownerID,
 				ProductID:              productID,
 				VoiceEnabled:           true,
 				VoiceType:              "zh-CN-XiaoxiaoNeural",
@@ -225,4 +237,12 @@ func (s *ProductDashboardUserSettingsService) ValidateProductAccess(userID, prod
 	}
 
 	return nil
+}
+
+func (s *ProductDashboardUserSettingsService) getProductOwnerID(db *gorm.DB, productID uint) (uint, error) {
+	var product models.Product
+	if err := db.Select("owner_id").Where("id = ?", productID).First(&product).Error; err != nil {
+		return 0, err
+	}
+	return product.OwnerID, nil
 }

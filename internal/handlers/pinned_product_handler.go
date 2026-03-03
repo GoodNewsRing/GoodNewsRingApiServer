@@ -135,7 +135,7 @@ func (h *PinnedProductHandler) UpdatePinnedProductsOrder(c *gin.Context) {
 
 	// 更新顺序
 	if err := h.pinnedProductService.UpdatePinnedProductsOrder(userID.(uint), orderData.ProductOrders); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update order"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update order: " + err.Error()})
 		return
 	}
 

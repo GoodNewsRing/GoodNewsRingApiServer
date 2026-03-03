@@ -14,11 +14,38 @@ var (
 	healthRouteRegistered bool
 )
 
-func SetupRoutes(r *gin.Engine) {
+func SetupRoutes(r *gin.Engine, setupMode bool) {
 	// 静态文件服务
 	r.Static("/uploads", "./uploads")
+	setupHandler := NewSetupHandler(setupMode)
 
-	// 创建处理器
+	// 健康检查端点（公开访问）
+	// 使用 sync.Once 确保只注册一次，避免重复注册的问题
+	if !healthRouteRegistered {
+		r.GET("/health", func(c *gin.Context) {
+			c.JSON(http.StatusOK, gin.H{
+				"status":    "ok",
+				"service":   "GoodNewsRingApiServer",
+				"timestamp": time.Now().Unix(),
+			})
+		})
+		healthRouteRegistered = true
+	}
+
+	// 公开路由
+	api := r.Group("/api")
+	{
+		// 首次启动引导相关（公开访问）
+		api.GET("/setup/status", setupHandler.GetSetupStatus)
+		api.POST("/setup/test-db", setupHandler.TestDatabase)
+		api.POST("/setup/initialize", setupHandler.Initialize)
+	}
+
+	if setupMode {
+		return
+	}
+
+	// 创建处理器（仅在非 setup 模式创建）
 	userHandler := NewUserHandler()
 	productHandler := NewProductHandler()
 	messageHandler := NewMessageHandler()
@@ -42,21 +69,6 @@ func SetupRoutes(r *gin.Engine) {
 	configHandler := NewConfigHandler()
 	scraperHandler := NewScraperHandler()
 
-	// 健康检查端点（公开访问）
-	// 使用 sync.Once 确保只注册一次，避免重复注册的问题
-	if !healthRouteRegistered {
-		r.GET("/health", func(c *gin.Context) {
-			c.JSON(http.StatusOK, gin.H{
-				"status":    "ok",
-				"service":   "GoodNewsRingApiServer",
-				"timestamp": time.Now().Unix(),
-			})
-		})
-		healthRouteRegistered = true
-	}
-
-	// 公开路由
-	api := r.Group("/api")
 	{
 		// GitHub OAuth
 		api.GET("/auth/github/callback", userHandler.GitHubCallback)

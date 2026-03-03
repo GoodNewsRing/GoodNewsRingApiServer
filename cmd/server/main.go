@@ -19,29 +19,39 @@ func main() {
 	// 加载配置
 	config.LoadConfig()
 
-	// 初始化数据库
-	database.InitDB()
-
-	// 初始化默认定时任务
-	taskService := services.NewScheduledTaskService()
-	if err := taskService.InitializeDefaultTasks(); err != nil {
-		log.Printf("Failed to initialize default tasks: %v", err)
+	// 首次启动引导模式：未检测到 .env 时进入 setup 模式
+	setupMode := requiresSetupMode()
+	if setupMode {
+		log.Println("Setup mode enabled: .env not found, skipping database initialization")
 	}
 
-	// 启动定时任务调度器
-	scheduler := services.NewTaskSchedulerService()
-	if err := scheduler.Start(); err != nil {
-		log.Printf("Failed to start task scheduler: %v", err)
-	} else {
-		log.Println("Task scheduler started successfully")
+	var scheduler *services.TaskSchedulerService
+
+	if !setupMode {
+		// 初始化数据库
+		database.InitDB()
+
+		// 初始化默认定时任务
+		taskService := services.NewScheduledTaskService()
+		if err := taskService.InitializeDefaultTasks(); err != nil {
+			log.Printf("Failed to initialize default tasks: %v", err)
+		}
+
+		// 启动定时任务调度器
+		scheduler = services.NewTaskSchedulerService()
+		if err := scheduler.Start(); err != nil {
+			log.Printf("Failed to start task scheduler: %v", err)
+		} else {
+			log.Println("Task scheduler started successfully")
+		}
+
+		// 设置全局调度器实例
+		services.SetGlobalScheduler(scheduler)
+
+		// 启动通知重试工作器
+		services.StartRetryWorker()
+		log.Println("Notification retry worker started successfully")
 	}
-
-	// 设置全局调度器实例
-	services.SetGlobalScheduler(scheduler)
-
-	// 启动通知重试工作器
-	services.StartRetryWorker()
-	log.Println("Notification retry worker started successfully")
 
 	// 设置优雅关闭
 	setupGracefulShutdown(scheduler)
@@ -53,7 +63,7 @@ func main() {
 	r.Use(middleware.CORSMiddleware())
 
 	// 设置路由
-	handlers.SetupRoutes(r)
+	handlers.SetupRoutes(r, setupMode)
 
 	// 静态文件服务（前端页面）
 	r.Static("/static", "./static")
@@ -100,6 +110,12 @@ func main() {
 	}
 }
 
+func requiresSetupMode() bool {
+	if _, err := os.Stat(".env"); err != nil {
+		return true
+	}
+	return false
+}
 
 // setupGracefulShutdown 设置优雅关闭
 func setupGracefulShutdown(scheduler *services.TaskSchedulerService) {

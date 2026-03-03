@@ -2,17 +2,17 @@
 # 多阶段构建：构建阶段 + 运行阶段
 
 # 阶段1: 构建Go应用
-FROM golang:1.23-alpine AS builder
+FROM golang:1.24-alpine AS builder
 
 WORKDIR /app
 
-# 安装必要的工具
-RUN apk add --no-cache git gcc musl-dev
+# 安装必要工具（仅保留 git，避免构建阶段安装重依赖导致超时）
+RUN apk add --no-cache git
 
 # 设置Go代理和环境变量
 ENV GOPROXY=https://goproxy.cn,direct
 ENV GO111MODULE=on
-ENV CGO_ENABLED=1
+ENV CGO_ENABLED=0
 
 # 复制go mod文件并下载依赖
 COPY go.mod go.sum ./
