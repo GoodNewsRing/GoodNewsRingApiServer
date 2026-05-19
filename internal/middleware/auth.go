@@ -14,44 +14,93 @@ import (
 func AuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		authHeader := c.GetHeader("Authorization")
-		if authHeader == "" {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Authorization header required"})
+
+		// 优先尝试 JWT 认证
+		if strings.HasPrefix(authHeader, "Bearer ") {
+			tokenString := strings.TrimPrefix(authHeader, "Bearer ")
+			claims, err := auth.ParseToken(tokenString)
+			if err == nil {
+				var user models.User
+				if err := database.DB.First(&user, claims.UserID).Error; err != nil {
+					c.JSON(http.StatusUnauthorized, gin.H{"error": "User not found"})
+					c.Abort()
+					return
+				}
+				if user.IsBanned {
+					c.JSON(http.StatusForbidden, gin.H{"error": "User has been banned"})
+					c.Abort()
+					return
+				}
+				c.Set("user", user)
+				c.Set("user_id", user.ID)
+				c.Set("auth_type", "jwt")
+				c.Next()
+				return
+			}
+		}
+
+		// JWT 失败，尝试 API Token 认证
+		apiToken := c.GetHeader("X-API-Token")
+		if apiToken == "" && authHeader != "" {
+			apiToken = strings.TrimPrefix(authHeader, "Bearer ")
+		}
+		if apiToken == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Authorization required"})
 			c.Abort()
 			return
 		}
 
-		tokenString := strings.TrimPrefix(authHeader, "Bearer ")
-		if tokenString == authHeader {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Bearer token required"})
-			c.Abort()
+		// 查找多级 API Token
+		var token models.ApiToken
+		if err := database.DB.Where("token = ? AND is_active = ?", apiToken, true).
+			Preload("User").Preload("Product").Preload("Metric").First(&token).Error; err == nil {
+
+			if token.IsExpired() {
+				c.JSON(http.StatusUnauthorized, gin.H{"error": "API token expired"})
+				c.Abort()
+				return
+			}
+			if token.User.IsBanned {
+				c.JSON(http.StatusForbidden, gin.H{"error": "User has been banned"})
+				c.Abort()
+				return
+			}
+
+			database.DB.Model(&token).Update("last_used_at", time.Now())
+
+			c.Set("api_token", token)
+			c.Set("user", token.User)
+			c.Set("user_id", token.User.ID)
+			c.Set("token_type", string(token.Type))
+			c.Set("auth_type", "api_token")
+			if token.ProductID != nil {
+				c.Set("product_id", *token.ProductID)
+			}
+			if token.MetricID != nil {
+				c.Set("metric_id", *token.MetricID)
+			}
+			c.Next()
 			return
 		}
 
-		claims, err := auth.ParseToken(tokenString)
-		if err != nil {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid token"})
-			c.Abort()
-			return
-		}
-
-		// 获取用户信息
+		// 回退到旧版 user.api_token
 		var user models.User
-		if err := database.DB.First(&user, claims.UserID).Error; err != nil {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "User not found"})
-			c.Abort()
+		if err := database.DB.Where("api_token = ?", apiToken).First(&user).Error; err == nil {
+			if user.IsBanned {
+				c.JSON(http.StatusForbidden, gin.H{"error": "User has been banned"})
+				c.Abort()
+				return
+			}
+			c.Set("user", user)
+			c.Set("user_id", user.ID)
+			c.Set("token_type", "user")
+			c.Set("auth_type", "api_token")
+			c.Next()
 			return
 		}
 
-		// 检查用户是否被封禁
-		if user.IsBanned {
-			c.JSON(http.StatusForbidden, gin.H{"error": "User has been banned"})
-			c.Abort()
-			return
-		}
-
-		c.Set("user", user)
-		c.Set("user_id", user.ID)
-		c.Next()
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid credentials"})
+		c.Abort()
 	}
 }
 
