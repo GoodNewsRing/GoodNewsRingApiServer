@@ -186,7 +186,7 @@ func (h *MetricHandler) GetProductDashboardMetrics(c *gin.Context) {
 	})
 }
 
-// 上报指标数据
+// 上报指标数据（支持 JWT 和 API Token 双模式认证）
 func (h *MetricHandler) ReportMetric(c *gin.Context) {
 	userID, exists := c.Get("user_id")
 	if !exists {
@@ -207,25 +207,51 @@ func (h *MetricHandler) ReportMetric(c *gin.Context) {
 		return
 	}
 
-	// 获取当前用户信息
-	userInterface, exists := c.Get("user")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
-		return
+	// 权限校验：根据认证类型执行不同检查
+	authType, _ := c.Get("auth_type")
+	if authType == "api_token" {
+		tokenType, _ := c.Get("token_type")
+		switch tokenType {
+		case "metric":
+			tokenMetricID, exists := c.Get("metric_id")
+			if !exists || tokenMetricID.(uint) != uint(metricID) {
+				c.JSON(http.StatusForbidden, gin.H{"error": "Token does not have permission for this metric"})
+				return
+			}
+		case "product":
+			tokenProductID, exists := c.Get("product_id")
+			if !exists || tokenProductID.(uint) != metric.ProductID {
+				c.JSON(http.StatusForbidden, gin.H{"error": "Token does not have permission for this product"})
+				return
+			}
+		case "user":
+			// user-level token 走正常权限检查
+		default:
+			c.JSON(http.StatusForbidden, gin.H{"error": "Invalid token type"})
+			return
+		}
 	}
 
-	user, ok := userInterface.(models.User)
-	if !ok {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
-		return
-	}
+	// JWT 和 user-level token 的权限检查
+	if authType == "jwt" || (authType == "api_token" && c.GetString("token_type") == "user") {
+		userInterface, exists := c.Get("user")
+		if !exists {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+			return
+		}
 
-	// 检查用户是否有权限上报该指标（管理员可以上报所有指标）
-	if !user.IsAdmin &&
-		!h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
-		!h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
-		return
+		user, ok := userInterface.(models.User)
+		if !ok {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+			return
+		}
+
+		if !user.IsAdmin &&
+			!h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
+			!h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
+			return
+		}
 	}
 
 	var report models.MetricReport
@@ -246,98 +272,6 @@ func (h *MetricHandler) ReportMetric(c *gin.Context) {
 	c.JSON(http.StatusCreated, gin.H{"report": report})
 }
 
-// API Token方式上报指标数据
-func (h *MetricHandler) ReportMetricByApiToken(c *gin.Context) {
-	userID, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
-		return
-	}
-
-	metricID, err := strconv.ParseUint(c.Param("metric_id"), 10, 32)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid metric ID"})
-		return
-	}
-
-	// 获取指标信息
-	metric, err := h.metricService.GetMetricByID(uint(metricID))
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Metric not found"})
-		return
-	}
-
-	// 多级别Token权限检查
-	tokenType, _ := c.Get("token_type")
-	switch tokenType {
-	case "metric":
-		// 指标级别Token：只能访问指定的指标
-		tokenMetricID, exists := c.Get("metric_id")
-		if !exists || tokenMetricID.(uint) != uint(metricID) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "Token does not have permission for this metric"})
-			return
-		}
-	case "product":
-		// 产品级别Token：只能访问指定产品的指标
-		tokenProductID, exists := c.Get("product_id")
-		if !exists || tokenProductID.(uint) != metric.ProductID {
-			c.JSON(http.StatusForbidden, gin.H{"error": "Token does not have permission for this product"})
-			return
-		}
-	case "user":
-		// 用户级别Token：检查用户是否有权限上报该指标
-		// 获取当前用户信息
-		userInterface, exists := c.Get("user")
-		if !exists {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
-			return
-		}
-
-		user, ok := userInterface.(models.User)
-		if !ok {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
-			return
-		}
-
-		// 检查用户是否有权限上报该指标（管理员可以上报所有指标）
-		if !user.IsAdmin &&
-			!h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
-			!h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
-			return
-		}
-	default:
-		c.JSON(http.StatusForbidden, gin.H{"error": "Invalid token type"})
-		return
-	}
-
-	var req struct {
-		Value   float64 `json:"value" binding:"required"`
-		Message string  `json:"message"`
-	}
-
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-
-	report := &models.MetricReport{
-		MetricID:  uint(metricID),
-		ProductID: metric.ProductID,
-		UserID:    userID.(uint),
-		Value:     req.Value,
-		Message:   req.Message,
-	}
-
-	if err := h.metricService.ReportMetric(report); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to report metric"})
-		return
-	}
-
-	c.JSON(http.StatusCreated, gin.H{"report": report})
-}
-
-// 获取指标历史数据
 func (h *MetricHandler) GetMetricHistory(c *gin.Context) {
 	userID, exists := c.Get("user_id")
 	if !exists {
