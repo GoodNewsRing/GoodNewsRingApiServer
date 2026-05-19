@@ -104,6 +104,7 @@ func AuthMiddleware() gin.HandlerFunc {
 	}
 }
 
+// Deprecated: Use AuthMiddleware instead, which now supports both JWT and API Token auth.
 func ApiTokenMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		apiToken := c.GetHeader("X-API-Token")
@@ -133,6 +134,8 @@ func ApiTokenMiddleware() gin.HandlerFunc {
 	}
 }
 
+// Deprecated: Use AuthMiddleware instead, which now supports both JWT and API Token auth.
+// MultiLevelApiTokenMiddleware is kept for backward compatibility but should not be used in new routes.
 // MultiLevelApiTokenMiddleware 多级别API Token鉴权中间件
 func MultiLevelApiTokenMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
