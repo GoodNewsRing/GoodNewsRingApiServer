@@ -114,27 +114,27 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		authenticated.GET("/dashboard/stats", dashboardHandler.GetDashboardStats)
 
 		// 产品相关
-		authenticated.POST("/products", productHandler.CreateProduct)
+		authenticated.POST("/products", middleware.RequireUserToken(), productHandler.CreateProduct)
 		authenticated.GET("/products", productHandler.GetUserProducts)
-		authenticated.GET("/products/:id", productHandler.GetProduct)
-		authenticated.PUT("/products/:id", productHandler.UpdateProduct)
-		authenticated.DELETE("/products/:id", productHandler.DeleteProduct)
-		authenticated.GET("/products/:id/members", productHandler.GetProductMembers)
-		authenticated.POST("/products/:id/members", productHandler.AddMember)
-		authenticated.DELETE("/products/:id/members/:member_id", productHandler.RemoveMember)
-		authenticated.GET("/products/:id/webhook-url", productHandler.GetWebhookURL)
+		authenticated.GET("/products/:id", middleware.RequireProductAccess(), productHandler.GetProduct)
+		authenticated.PUT("/products/:id", middleware.RequireProductAccess(), productHandler.UpdateProduct)
+		authenticated.DELETE("/products/:id", middleware.RequireProductAccess(), productHandler.DeleteProduct)
+		authenticated.GET("/products/:id/members", middleware.RequireProductAccess(), productHandler.GetProductMembers)
+		authenticated.POST("/products/:id/members", middleware.RequireProductAccess(), productHandler.AddMember)
+		authenticated.DELETE("/products/:id/members/:member_id", middleware.RequireProductAccess(), productHandler.RemoveMember)
+		authenticated.GET("/products/:id/webhook-url", middleware.RequireProductAccess(), productHandler.GetWebhookURL)
 
 		// 产品大屏用户设置相关
-		authenticated.GET("/products/:id/dashboard/settings", productDashboardUserSettingsHandler.GetUserSettings)
-		authenticated.PUT("/products/:id/dashboard/settings", productDashboardUserSettingsHandler.UpdateUserSettings)
-		authenticated.POST("/products/:id/dashboard/settings/reset", productDashboardUserSettingsHandler.ResetUserSettings)
+		authenticated.GET("/products/:id/dashboard/settings", middleware.RequireProductAccess(), productDashboardUserSettingsHandler.GetUserSettings)
+		authenticated.PUT("/products/:id/dashboard/settings", middleware.RequireProductAccess(), productDashboardUserSettingsHandler.UpdateUserSettings)
+		authenticated.POST("/products/:id/dashboard/settings/reset", middleware.RequireProductAccess(), productDashboardUserSettingsHandler.ResetUserSettings)
 		// 大屏背景图片相关
-		authenticated.POST("/products/:id/dashboard/background-image", productDashboardUserSettingsHandler.UploadBackgroundImage)
-		authenticated.DELETE("/products/:id/dashboard/background-image", productDashboardUserSettingsHandler.DeleteBackgroundImage)
+		authenticated.POST("/products/:id/dashboard/background-image", middleware.RequireProductAccess(), productDashboardUserSettingsHandler.UploadBackgroundImage)
+		authenticated.DELETE("/products/:id/dashboard/background-image", middleware.RequireProductAccess(), productDashboardUserSettingsHandler.DeleteBackgroundImage)
 
 		// 产品通知相关
-		authenticated.GET("/products/:id/notifications", productNotificationHandler.GetProductNotifications)
-		authenticated.POST("/products/:id/notifications", productNotificationHandler.CreateNotification)
+		authenticated.GET("/products/:id/notifications", middleware.RequireProductAccess(), productNotificationHandler.GetProductNotifications)
+		authenticated.POST("/products/:id/notifications", middleware.RequireProductAccess(), productNotificationHandler.CreateNotification)
 		authenticated.GET("/notifications/:id", productNotificationHandler.GetNotificationByID)
 		authenticated.PUT("/notifications/:id", productNotificationHandler.UpdateNotification)
 		authenticated.DELETE("/notifications/:id", productNotificationHandler.DeleteNotification)
@@ -154,8 +154,8 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		authenticated.POST("/security/validate-url", middleware.ValidateURLHandler)
 
 		// 产品邀请相关
-		authenticated.POST("/products/:id/invitations", invitationHandler.CreateInvitation)
-		authenticated.GET("/products/:id/invitations", invitationHandler.GetProductInvitations)
+		authenticated.POST("/products/:id/invitations", middleware.RequireProductAccess(), invitationHandler.CreateInvitation)
+		authenticated.GET("/products/:id/invitations", middleware.RequireProductAccess(), invitationHandler.GetProductInvitations)
 		authenticated.GET("/invitations/:uuid", invitationHandler.GetInvitationByUUID)
 		authenticated.POST("/invitations/:uuid/accept", invitationHandler.AcceptInvitation)
 		authenticated.POST("/invitations/:uuid/reject", invitationHandler.RejectInvitation)
@@ -170,28 +170,28 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		authenticated.DELETE("/messages/:id", messageHandler.DeleteMessage)
 
 		// Pin产品相关
-		authenticated.POST("/products/:id/pin", pinnedProductHandler.PinProduct)
-		authenticated.DELETE("/products/:id/pin", pinnedProductHandler.UnpinProduct)
-		authenticated.GET("/products/:id/pin-status", pinnedProductHandler.CheckPinStatus)
+		authenticated.POST("/products/:id/pin", middleware.RequireProductAccess(), pinnedProductHandler.PinProduct)
+		authenticated.DELETE("/products/:id/pin", middleware.RequireProductAccess(), pinnedProductHandler.UnpinProduct)
+		authenticated.GET("/products/:id/pin-status", middleware.RequireProductAccess(), pinnedProductHandler.CheckPinStatus)
 		authenticated.GET("/pinned-products", pinnedProductHandler.GetPinnedProducts)
 		authenticated.PUT("/pinned-products/order", pinnedProductHandler.UpdatePinnedProductsOrder)
 
 		// 指标相关
-		authenticated.POST("/products/:id/metrics", metricHandler.CreateMetric)
-		authenticated.GET("/products/:id/metrics", metricHandler.GetProductMetrics)
-		authenticated.GET("/metrics/:metric_id", metricHandler.GetMetric)
-		authenticated.PUT("/metrics/:metric_id", metricHandler.UpdateMetric)
-		authenticated.DELETE("/metrics/:metric_id", metricHandler.DeleteMetric)
-		authenticated.PATCH("/metrics/:metric_id/status", metricHandler.ToggleMetricStatus)
-		authenticated.POST("/metrics/:metric_id/report", metricHandler.ReportMetric)
-		authenticated.POST("/metrics/:metric_id/sync-github", metricHandler.SyncGitHubData)
-		authenticated.POST("/metrics/:metric_id/trigger-pull", metricHandler.TriggerHttpPull)
-		authenticated.GET("/metrics/:metric_id/history", metricHandler.GetMetricHistory)
-		authenticated.GET("/products/:id/metrics/history", metricHandler.GetProductMetricsHistory)
+		authenticated.POST("/products/:id/metrics", middleware.RequireProductAccess(), metricHandler.CreateMetric)
+		authenticated.GET("/products/:id/metrics", middleware.RequireProductAccess(), metricHandler.GetProductMetrics)
+		authenticated.GET("/metrics/:metric_id", middleware.RequireMetricAccess(), metricHandler.GetMetric)
+		authenticated.PUT("/metrics/:metric_id", middleware.RequireMetricAccess(), metricHandler.UpdateMetric)
+		authenticated.DELETE("/metrics/:metric_id", middleware.RequireMetricAccess(), metricHandler.DeleteMetric)
+		authenticated.PATCH("/metrics/:metric_id/status", middleware.RequireMetricAccess(), metricHandler.ToggleMetricStatus)
+		authenticated.POST("/metrics/:metric_id/report", middleware.RequireMetricAccess(), metricHandler.ReportMetric)
+		authenticated.POST("/metrics/:metric_id/sync-github", middleware.RequireMetricAccess(), metricHandler.SyncGitHubData)
+		authenticated.POST("/metrics/:metric_id/trigger-pull", middleware.RequireMetricAccess(), metricHandler.TriggerHttpPull)
+		authenticated.GET("/metrics/:metric_id/history", middleware.RequireMetricAccess(), metricHandler.GetMetricHistory)
+		authenticated.GET("/products/:id/metrics/history", middleware.RequireProductAccess(), metricHandler.GetProductMetricsHistory)
 
 		// 提醒配置相关
-		authenticated.POST("/metrics/:metric_id/alerts", metricAlertHandler.CreateAlert)
-		authenticated.GET("/metrics/:metric_id/alerts", metricAlertHandler.GetMetricAlerts)
+		authenticated.POST("/metrics/:metric_id/alerts", middleware.RequireMetricAccess(), metricAlertHandler.CreateAlert)
+		authenticated.GET("/metrics/:metric_id/alerts", middleware.RequireMetricAccess(), metricAlertHandler.GetMetricAlerts)
 		authenticated.GET("/alerts/:alert_id", metricAlertHandler.GetAlert)
 		authenticated.PUT("/alerts/:alert_id", metricAlertHandler.UpdateAlert)
 		authenticated.DELETE("/alerts/:alert_id", metricAlertHandler.DeleteAlert)
@@ -231,13 +231,6 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		authenticated.GET("/screen-events/:event_id", screenEventHandler.GetEventByID)
 		authenticated.GET("/screen-events/metrics/:metric_id", screenEventHandler.GetEventsByMetric)
 		authenticated.POST("/screen-events/products/:product_id/test", screenEventHandler.CreateTestEvent)
-	}
-
-	// API Token认证的路由（支持多级别Token）
-	apiToken := api.Group("/api-token")
-	apiToken.Use(middleware.MultiLevelApiTokenMiddleware())
-	{
-		apiToken.POST("/metrics/:metric_id/report", metricHandler.ReportMetricByApiToken)
 	}
 
 	// WebSocket路由（不需要中间件，在handler中验证token）
