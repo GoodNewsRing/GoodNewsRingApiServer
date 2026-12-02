@@ -121,7 +121,12 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          docker pull "$IMAGE:$VERSION"
+          # GHCR 偶发 EOF/连接重置，拉取自检镜像要重试几次再判失败。
+          for i in $(seq 1 5); do
+            docker pull "$IMAGE:$VERSION" && break
+            [ "$i" -eq 5 ] && { echo "pull failed after 5 attempts"; exit 1; }
+            sleep 5
+          done
           docker run -d --name verify -p 58306:58306 "$IMAGE:$VERSION"
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:58306/health >/dev/null; then
