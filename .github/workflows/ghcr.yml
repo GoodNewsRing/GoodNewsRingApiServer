@@ -197,7 +197,3 @@ jobs:
             gh api -X DELETE "/orgs/$OWNER/packages/container/$PACKAGE/versions/$id"
             echo "deleted version $id"
           done < prune.txt
-
-          echo "remaining tagged releases:"
-          gh api "/orgs/$OWNER/packages/container/$PACKAGE/versions" -f per_page=100 |
-            jq -r '.[] | select(((.metadata.container.tags // []) | length) > 0) | "\(.id) [\(.metadata.container.tags | join(","))]"'
