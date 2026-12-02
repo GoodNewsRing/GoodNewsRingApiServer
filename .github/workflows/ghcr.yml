@@ -158,8 +158,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          gh api "/orgs/$OWNER/packages/container/$PACKAGE/versions" \
-            -f per_page=100 -f page=1 > versions.json
+          # 该端点不接受 -f 表单参数（会被当成非法请求返回 404），查询串要写进 URL。
+          gh api "/orgs/$OWNER/packages/container/$PACKAGE/versions?per_page=100&page=1" \
+            > versions.json
           total=$(jq length versions.json)
 
           jq -r '
