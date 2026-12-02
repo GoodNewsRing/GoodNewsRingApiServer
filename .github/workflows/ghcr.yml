@@ -1,0 +1,130 @@
+name: ghcr
+
+# 构建后端镜像并推送到 GHCR。
+#
+# 为什么不用别的方案：仓库在 GitHub 上，Actions 自带的 GITHUB_TOKEN 只要声明
+# packages: write 就能推 ghcr.io/goodnewsring/goodnewsring-backend，仓库里不用放
+# 任何仓库密码。本机 gh 的 token 只有 repo 权限，推不了包，所以推送只能交给 Actions。
+#
+# 标签策略（按 git tag 发布）：
+#   v1.2.3        -> 1.2.3 / 1.2 / latest
+#   v1.2.3-rc.1   -> 只出 1.2.3-rc.1，不动 latest
+#   main / PR     -> 只校验构建，不推送
+#
+# 用法：打 tag 即发布
+#   git tag v1.2.3 && git push origin v1.2.3
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ghcr-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: goodnewsring/goodnewsring-backend
+  # 每个包只保留最近 3 个发布版本。
+  # 依据：容器镜像存储与流量目前按 GitHub 官方计费文档是免费的，真正的额度限制是
+  # Actions 分钟数（Free 2000 分钟/月，本流程一次发布约 5 分钟）。
+  # 若将来容器存储开始计费（官方承诺至少提前一个月通知），Free 的 500MB 额度只够
+  # 2 个版本（4 个包合计约 430MB），届时把这里改成 2 即可。
+  KEEP_VERSIONS: 3
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: go vet
+        run: go vet ./cmd/server ./internal/... ./config/...
+
+      - name: build
+        run: go build -ldflags="-s -w" -o /tmp/goodnewsring-api ./cmd/server
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: image metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          # 刻意不生成 sha / branch / pr 标签：每个标签都占一份存储，只有 v* 才发布。
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+
+      - name: build and push
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # 发布的最后一步必须证明镜像真的能拉下来、能跑起来。
+      # 镜像里不含 .env，后端会进入 setup 模式（跳过数据库），所以只验健康检查。
+      - name: verify the published image
+        if: github.event_name != 'pull_request'
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker pull "$IMAGE:$VERSION"
+          docker run -d --name verify -p 58306:58306 "$IMAGE:$VERSION"
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:58306/health >/dev/null; then
+              echo "health check passed"; break
+            fi
+            [ "$i" -eq 30 ] && { docker logs verify; exit 1; }
+            sleep 2
+          done
+          docker rm -f verify
+
+  retain:
+    name: retain 3 versions
+    needs: image
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # 包与仓库通过 org.opencontainers.image.source 标签关联，仓库默认拥有包的
+      # Admin 权限，所以 GITHUB_TOKEN 就能删版本。
+      - uses: actions/delete-package-versions@v5
+        with:
+          owner: GoodNewsRing
+          package-name: goodnewsring-backend
+          package-type: container
+          min-versions-to-keep: ${{ env.KEEP_VERSIONS }}
