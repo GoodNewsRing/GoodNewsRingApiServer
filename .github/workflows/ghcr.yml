@@ -23,8 +23,11 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ghcr-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # 同一个包的发布必须串行：并行发布的两次会互相覆盖 :latest，
+  # 也可能让 retain 任务在另一条发布的中间状态上做删除。
+  # 非 tag 构建（main/PR）仍然允许被新提交取消。
+  group: ghcr-${{ github.workflow }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 env:
   REGISTRY: ghcr.io
@@ -102,6 +105,10 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # 不开 provenance/sbom：打包器会把 attestation 作为额外的未打标签清单写进
+          # 同一个包，每个发布因此多占一个 GHCR 版本，保留窗口会被白白吃掉。
+          provenance: false
+          sbom: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -126,7 +133,7 @@ jobs:
           docker rm -f verify
 
   retain:
-    name: retain 3 versions
+    name: retain newest releases
     needs: image
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -134,11 +141,63 @@ jobs:
       contents: read
       packages: write
     steps:
-      # 包与仓库通过 org.opencontainers.image.source 标签关联，仓库默认拥有包的
-      # Admin 权限，所以 GITHUB_TOKEN 就能删版本。
-      - uses: actions/delete-package-versions@v5
-        with:
-          owner: GoodNewsRing
-          package-name: goodnewsring-backend
-          package-type: container
-          min-versions-to-keep: ${{ env.KEEP_VERSIONS }}
+      # 按「发布次数」保留，而不是按「GHCR 版本条数」。
+      # 一次发布通常会产生一条带标签的记录和一条不带标签的附带记录（buildx 的
+      # provenance 记录等），按条数保留会把保留窗口吃掉一半。
+      #
+      # 做法：
+      #   1. 只把带标签的记录当发布，按 tag 集合分组（1.2.0 与 1.2 是同一次发布）
+      #   2. 保留最新的 KEEP 组，其中含 latest 的那组永远保留
+      #   3. 删除其余带标签记录，以及比最早保留发布还早的未打标签记录
+      - name: prune old releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: GoodNewsRing
+          PACKAGE: goodnewsring-backend
+          KEEP: ${{ env.KEEP_VERSIONS }}
+        run: |
+          set -euo pipefail
+
+          gh api "/orgs/$OWNER/packages/container/$PACKAGE/versions" \
+            -f per_page=100 -f page=1 > versions.json
+          total=$(jq length versions.json)
+
+          jq -r '
+            [ .[] | select(((.metadata.container.tags // []) | length) > 0)
+                  | {id, key: (.metadata.container.tags | sort | join(","))} ]
+            | group_by(.key)
+            | map({key: .[0].key, ids: map(.id), newest: (map(.id) | max)})
+            | sort_by(.newest)
+            | reverse
+          ' versions.json > releases.json
+
+          releases=$(jq length releases.json)
+          if [ "$releases" -le "$KEEP" ]; then
+            echo "releases=$releases, version records=$total — within the window, nothing to prune"
+            exit 0
+          fi
+
+          # 保留窗口：最新的 KEEP 个发布分组。
+          jq -r --argjson k "$KEEP" '.[0:$k][] | .ids[]' releases.json | sort > keep-ids.txt
+          # 最早保留的发布 id：早于它的未打标签记录都可以删。
+          oldest_kept=$(jq -r --argjson k "$KEEP" '.[0:$k] | map(.newest) | min' releases.json)
+
+          # 待删的带标签记录 = 全部带标签记录 - 保留集合。
+          jq -r '[ .[] | select(((.metadata.container.tags // []) | length) > 0) | .id ] | .[]' \
+            versions.json | sort > tagged-ids.txt
+          comm -23 tagged-ids.txt keep-ids.txt > prune.txt
+          # 待删的未打标签记录：早于保留窗口的全部删掉。
+          jq -r --arg o "$oldest_kept" \
+            '[ .[] | select(((.metadata.container.tags // []) | length) == 0 and .id < ($o | tonumber)) | .id ] | .[]' \
+            versions.json >> prune.txt
+
+          echo "releases=$releases, records=$total, keeping=$KEEP, pruning=$(wc -l < prune.txt)"
+          while read -r id; do
+            [ -z "$id" ] && continue
+            gh api -X DELETE "/orgs/$OWNER/packages/container/$PACKAGE/versions/$id"
+            echo "deleted version $id"
+          done < prune.txt
+
+          echo "remaining tagged releases:"
+          gh api "/orgs/$OWNER/packages/container/$PACKAGE/versions" -f per_page=100 |
+            jq -r '.[] | select(((.metadata.container.tags // []) | length) > 0) | "\(.id) [\(.metadata.container.tags | join(","))]"'
