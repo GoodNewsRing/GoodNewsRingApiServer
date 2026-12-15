@@ -137,3 +137,11 @@ goodnewsring-api
 integration_check
 *.db
 goodnewsring.db
+
+# ===== 本地运行产物 =====
+# 上传的音频与背景图、数据库日志等运行时文件
+data/
+uploads/
+
+# ===== 本地部署产物 =====
+server-url.txt
