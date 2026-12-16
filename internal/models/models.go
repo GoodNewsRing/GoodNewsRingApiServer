@@ -9,6 +9,7 @@ package models
 // 3. 确保模型按照依赖关系排序（被引用的模型应该在前面）
 func GetAllModels() []interface{} {
 	return []interface{}{
+		&Tenant{},
 		&User{},
 		&Product{},
 		&ProductMember{},
@@ -29,6 +30,12 @@ func GetAllModels() []interface{} {
 		&ScheduledTaskLog{},
 		&ProductNotification{},
 		&ProductDashboardUserSettings{},
-		&NotificationRecord{}, // 通知发送记录
+		&NotificationRecord{},     // 通知发送记录
+		&NotificationTestResult{}, // 手动测试结果（可用性判定）
+		&SoundFile{},              // 自定义音频文件
+		&AISetting{},              // 平台级大模型配置（单例）
+		&AIConversation{},         // AI 对话会话（云端持久化）
+		&AIMessage{},              // 对话消息
+		&AIMemory{},               // 跨会话长期记忆
 	}
 }

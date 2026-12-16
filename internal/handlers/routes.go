@@ -2,16 +2,10 @@ package handlers
 
 import (
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/middleware"
 	"github.com/gin-gonic/gin"
-)
-
-var (
-	routesSetupOnce       sync.Once
-	healthRouteRegistered bool
 )
 
 func SetupRoutes(r *gin.Engine, setupMode bool) {
@@ -19,18 +13,18 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 	r.Static("/uploads", "./uploads")
 	setupHandler := NewSetupHandler(setupMode)
 
-	// 健康检查端点（公开访问）
-	// 使用 sync.Once 确保只注册一次，避免重复注册的问题
-	if !healthRouteRegistered {
-		r.GET("/health", func(c *gin.Context) {
-			c.JSON(http.StatusOK, gin.H{
-				"status":    "ok",
-				"service":   "GoodNewsRingApiServer",
-				"timestamp": time.Now().Unix(),
-			})
+	// 健康检查端点（公开访问）。
+	// 不能按「进程内只注册一次」的全局标记来跳过：SetupRoutes 每拿到一个新的 gin.Engine
+	// 都必须注册 /health，否则测试（每次新建 engine）或任何重新构建路由的场景里第一个
+	// 之外的实例都会缺这个端点。重复注册到同一个 engine 才需要避免——gin 会 panic，
+	// 那属于调用方编程错误。
+	r.GET("/health", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{
+			"status":    "ok",
+			"service":   "GoodNewsRingApiServer",
+			"timestamp": time.Now().Unix(),
 		})
-		healthRouteRegistered = true
-	}
+	})
 
 	// 公开路由
 	api := r.Group("/api")
@@ -68,10 +62,24 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 	productDashboardUserSettingsHandler := NewProductDashboardUserSettingsHandler()
 	configHandler := NewConfigHandler()
 	scraperHandler := NewScraperHandler()
+	tenantHandler := NewTenantHandler()
+	ssoHandler := NewSSOHandler()
+	scenarioHandler := NewScenarioHandler()
+	aiHandler := NewAIHandler()
+	workbenchHandler := NewWorkbenchHandler()
+	aiConvHandler := NewAIConversationHandler()
 
 	{
-		// GitHub OAuth
+		// GitHub OAuth（登录入口先生成 state，回调时比对）
+		api.GET("/auth/github/login", userHandler.GitHubLogin)
 		api.GET("/auth/github/callback", userHandler.GitHubCallback)
+
+		// 登录方式列表（公开访问，前端据此渲染登录按钮）
+		api.GET("/auth/providers", ssoHandler.GetProviders)
+
+		// OIDC SSO 登录（公开访问）
+		api.GET("/auth/oidc/:provider/login", ssoHandler.StartOIDCLogin)
+		api.GET("/auth/oidc/:provider/callback", ssoHandler.OIDCCallback)
 
 		// JWT刷新接口（公开访问，但需要有效的token）
 		api.POST("/auth/refresh", userHandler.RefreshJWTToken)
@@ -82,8 +90,15 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		// 配置相关（公开访问）
 		api.GET("/config/guest-mode", configHandler.GetGuestModeStatus)
 
+		// AI 助手是否可用（公开；只暴露启用状态与模型名）
+		api.GET("/ai/status", aiHandler.GetPublicStatus)
+
 		// 大屏监控数据（公开访问）
 		api.GET("/products/:id/dashboard-metrics", metricHandler.GetProductDashboardMetrics)
+
+		// 音频文件读取（公开访问）。大屏免登录，铃声必须能匿名播放；
+		// 文件用不可枚举的随机 slug 寻址，不暴露产品与用户。
+		api.GET("/audio-files/:slug", metricAlertHandler.GetAudioFile)
 
 		// GitHub Webhook（公开访问，通过token验证）
 		api.POST("/webhooks/github/:token", githubWebhookHandler.HandleWebhook)
@@ -103,9 +118,12 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 
 		// API Token管理
 		authenticated.GET("/api-tokens", apiTokenHandler.GetUserTokens)
-		authenticated.POST("/api-tokens/user", apiTokenHandler.CreateUserToken)
-		authenticated.POST("/api-tokens/product/:product_id", apiTokenHandler.CreateProductToken)
-		authenticated.POST("/api-tokens/metric/:metric_id", apiTokenHandler.CreateMetricToken)
+		// 签发新 Token 必须基于用户级凭证。用产品/指标级 Token 调用 AuthMiddleware
+		// 时上下文里的 user_id 是 token 持有者，若不限制，一个受限的上报凭证就能
+		// 自签一张用户级 Token，范围授权形同虚设。
+		authenticated.POST("/api-tokens/user", middleware.RequireUserToken(), apiTokenHandler.CreateUserToken)
+		authenticated.POST("/api-tokens/product/:product_id", middleware.RequireUserToken(), apiTokenHandler.CreateProductToken)
+		authenticated.POST("/api-tokens/metric/:metric_id", middleware.RequireUserToken(), apiTokenHandler.CreateMetricToken)
 		authenticated.POST("/api-tokens/:token_id/renew", apiTokenHandler.RenewToken)
 		authenticated.POST("/api-tokens/:token_id/deactivate", apiTokenHandler.DeactivateToken)
 		authenticated.DELETE("/api-tokens/:token_id", apiTokenHandler.DeleteToken)
@@ -135,17 +153,18 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		// 产品通知相关
 		authenticated.GET("/products/:id/notifications", middleware.RequireProductAccess(), productNotificationHandler.GetProductNotifications)
 		authenticated.POST("/products/:id/notifications", middleware.RequireProductAccess(), productNotificationHandler.CreateNotification)
-		authenticated.GET("/notifications/:id", productNotificationHandler.GetNotificationByID)
-		authenticated.PUT("/notifications/:id", productNotificationHandler.UpdateNotification)
-		authenticated.DELETE("/notifications/:id", productNotificationHandler.DeleteNotification)
-		authenticated.POST("/notifications/:id/test", productNotificationHandler.TestNotification)
+		authenticated.GET("/notifications/:id", middleware.RequireNotificationAccess(), productNotificationHandler.GetNotificationByID)
+		authenticated.PUT("/notifications/:id", middleware.RequireNotificationAccess(), productNotificationHandler.UpdateNotification)
+		authenticated.DELETE("/notifications/:id", middleware.RequireNotificationAccess(), productNotificationHandler.DeleteNotification)
+		authenticated.POST("/notifications/:id/test", middleware.RequireNotificationAccess(), productNotificationHandler.TestNotification)
 		authenticated.POST("/notifications/test-config", productNotificationHandler.TestNotificationConfig)
+		authenticated.POST("/products/:id/notifications/test-all", middleware.RequireProductAccess(), productNotificationHandler.TestAllNotifications)
 		authenticated.POST("/notifications/test-template", productNotificationHandler.TestTemplate)
 
 		// 通知记录相关
-		authenticated.GET("/notifications/:id/records", notificationRecordHandler.GetNotificationRecords)
-		authenticated.GET("/notifications/:id/stats", notificationRecordHandler.GetNotificationStats)
-		authenticated.GET("/notification-records/:id", notificationRecordHandler.GetRecordByID)
+		authenticated.GET("/notifications/:id/records", middleware.RequireNotificationAccess(), notificationRecordHandler.GetNotificationRecords)
+		authenticated.GET("/notifications/:id/stats", middleware.RequireNotificationAccess(), notificationRecordHandler.GetNotificationStats)
+		authenticated.GET("/notification-records/:id", middleware.RequireNotificationRecordAccess(), notificationRecordHandler.GetRecordByID)
 
 		// HTML 采集调试相关
 		authenticated.POST("/scraper/debug", scraperHandler.DebugScraper)
@@ -192,15 +211,37 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		// 提醒配置相关
 		authenticated.POST("/metrics/:metric_id/alerts", middleware.RequireMetricAccess(), metricAlertHandler.CreateAlert)
 		authenticated.GET("/metrics/:metric_id/alerts", middleware.RequireMetricAccess(), metricAlertHandler.GetMetricAlerts)
-		authenticated.GET("/alerts/:alert_id", metricAlertHandler.GetAlert)
-		authenticated.PUT("/alerts/:alert_id", metricAlertHandler.UpdateAlert)
-		authenticated.DELETE("/alerts/:alert_id", metricAlertHandler.DeleteAlert)
-		authenticated.PATCH("/alerts/:alert_id/status", metricAlertHandler.ToggleAlertStatus)
-		authenticated.POST("/alerts/:alert_id/test", metricAlertHandler.TestAlert)
+		authenticated.GET("/alerts/:alert_id", middleware.RequireAlertAccess(), metricAlertHandler.GetAlert)
+		authenticated.PUT("/alerts/:alert_id", middleware.RequireAlertAccess(), metricAlertHandler.UpdateAlert)
+		authenticated.DELETE("/alerts/:alert_id", middleware.RequireAlertAccess(), metricAlertHandler.DeleteAlert)
+		authenticated.PATCH("/alerts/:alert_id/status", middleware.RequireAlertAccess(), metricAlertHandler.ToggleAlertStatus)
+		authenticated.POST("/alerts/:alert_id/test", middleware.RequireAlertAccess(), metricAlertHandler.TestAlert)
 		authenticated.GET("/builtin-audios", metricAlertHandler.GetBuiltinAudios)
 		authenticated.GET("/voice-types", metricAlertHandler.GetBuiltinVoiceTypes)
 		authenticated.GET("/speech-templates", metricAlertHandler.GetDefaultSpeechTemplates)
 		authenticated.POST("/upload-audio", metricAlertHandler.UploadAudioFile)
+		authenticated.GET("/audio-files", metricAlertHandler.GetAudioFileList)
+
+		// 预设接入场景
+		authenticated.GET("/scenarios", scenarioHandler.ListScenarios)
+		authenticated.GET("/scenarios/:key", scenarioHandler.GetScenario)
+		authenticated.POST("/scenarios/:key/apply", scenarioHandler.ApplyScenario)
+
+		// 桌面聚合数据（仪表盘与产品卡用；单请求返回跨产品摘要，避免前端 N+1）
+		authenticated.GET("/workbench/overview", workbenchHandler.GetOverview)
+
+		// AI 对话助手（两阶段：规划 → 授权执行；仅交互式登录用户）
+		authenticated.POST("/ai/plan", aiHandler.Plan)
+		authenticated.POST("/ai/execute", aiHandler.Execute)
+
+		// AI 对话的云端持久化与长期记忆（只认 JWT 会话）
+		authenticated.GET("/ai/conversations", aiConvHandler.List)
+		authenticated.POST("/ai/conversations", aiConvHandler.Create)
+		authenticated.GET("/ai/conversations/:id", aiConvHandler.Get)
+		authenticated.DELETE("/ai/conversations/:id", aiConvHandler.Delete)
+		authenticated.GET("/ai/memories", aiConvHandler.ListMemories)
+		authenticated.POST("/ai/memories", aiConvHandler.CreateMemory)
+		authenticated.DELETE("/ai/memories/:id", aiConvHandler.DeleteMemory)
 
 		// GitHub相关
 		authenticated.POST("/github/fetch", githubHandler.FetchRepoInfo)
@@ -220,17 +261,17 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		authenticated.GET("/github-api-tokens/active", githubApiTokenHandler.GetActiveTokens)
 
 		// 大屏事件相关
-		authenticated.GET("/screen-events/products/:product_id/unread", screenEventHandler.GetUnreadEvents)
-		authenticated.GET("/screen-events/products/:product_id/recent", screenEventHandler.GetRecentEvents)
-		authenticated.GET("/screen-events/products/:product_id/stats", screenEventHandler.GetEventStats)
-		authenticated.GET("/screen-events/products/:product_id/range", screenEventHandler.GetEventsByDateRange)
-		authenticated.GET("/screen-events/products/:product_id/type/:event_type", screenEventHandler.GetEventsByType)
-		authenticated.PUT("/screen-events/:event_id/read", screenEventHandler.MarkEventAsRead)
-		authenticated.PUT("/screen-events/products/:product_id/read-all", screenEventHandler.MarkAllEventsAsRead)
-		authenticated.DELETE("/screen-events/:event_id", screenEventHandler.DeleteEvent)
-		authenticated.GET("/screen-events/:event_id", screenEventHandler.GetEventByID)
-		authenticated.GET("/screen-events/metrics/:metric_id", screenEventHandler.GetEventsByMetric)
-		authenticated.POST("/screen-events/products/:product_id/test", screenEventHandler.CreateTestEvent)
+		authenticated.GET("/screen-events/products/:product_id/unread", middleware.RequireProductAccess(), screenEventHandler.GetUnreadEvents)
+		authenticated.GET("/screen-events/products/:product_id/recent", middleware.RequireProductAccess(), screenEventHandler.GetRecentEvents)
+		authenticated.GET("/screen-events/products/:product_id/stats", middleware.RequireProductAccess(), screenEventHandler.GetEventStats)
+		authenticated.GET("/screen-events/products/:product_id/range", middleware.RequireProductAccess(), screenEventHandler.GetEventsByDateRange)
+		authenticated.GET("/screen-events/products/:product_id/type/:event_type", middleware.RequireProductAccess(), screenEventHandler.GetEventsByType)
+		authenticated.PUT("/screen-events/:event_id/read", middleware.RequireScreenEventAccess(), screenEventHandler.MarkEventAsRead)
+		authenticated.PUT("/screen-events/products/:product_id/read-all", middleware.RequireProductAccess(), screenEventHandler.MarkAllEventsAsRead)
+		authenticated.DELETE("/screen-events/:event_id", middleware.RequireScreenEventAccess(), screenEventHandler.DeleteEvent)
+		authenticated.GET("/screen-events/:event_id", middleware.RequireScreenEventAccess(), screenEventHandler.GetEventByID)
+		authenticated.GET("/screen-events/metrics/:metric_id", middleware.RequireMetricParamAccess(), screenEventHandler.GetEventsByMetric)
+		authenticated.POST("/screen-events/products/:product_id/test", middleware.RequireProductAccess(), screenEventHandler.CreateTestEvent)
 	}
 
 	// WebSocket路由（不需要中间件，在handler中验证token）
@@ -251,6 +292,16 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 	admin.Use(middleware.AdminMiddleware())
 	{
 		// 用户管理
+		// AI 大模型配置
+		admin.GET("/ai/setting", aiHandler.AdminGetSetting)
+		admin.PUT("/ai/setting", aiHandler.AdminUpdateSetting)
+		admin.POST("/ai/setting/test", aiHandler.AdminTestSetting)
+
+		// 租户管理
+		admin.GET("/tenants", tenantHandler.ListTenants)
+		admin.POST("/tenants", tenantHandler.CreateTenant)
+		admin.PATCH("/tenants/:tenant_id/status", tenantHandler.UpdateTenantStatus)
+
 		admin.GET("/users", adminHandler.GetUserList)
 		admin.GET("/users/stats", adminHandler.GetUserStats)
 		admin.POST("/users/:user_id/ban", adminHandler.BanUser)
