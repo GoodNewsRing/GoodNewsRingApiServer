@@ -166,28 +166,49 @@ func (s *AIConversationService) AttachExecution(tenantID, userID, convID, messag
 	return nil
 }
 
-// HistoryForModel 返回喂给模型的最近若干轮（纯 user/assistant 文本）。
-// 超过 keep 轮时，更早的部分只通过 Summary 注入，避免上下文无限增长。
-func (s *AIConversationService) HistoryForModel(conv *models.AIConversation, keep int) []AIChatMessage {
+// HistorySplit 把会话拆成「需要折叠进摘要的早期消息」与「直接喂给模型的最近若干轮」。
+//
+// 为什么要拆：Summary 字段此前只有读、没有写，长对话的早期内容其实是在丢的。
+// 现在由调用方拿 Older 去生成/刷新摘要，Recent 直接进 messages。
+func (s *AIConversationService) HistorySplit(conv *models.AIConversation, keep int) (older []models.AIMessage, recent []AIChatMessage) {
 	if conv == nil || len(conv.Messages) == 0 {
-		return nil
+		return nil, nil
 	}
 	if keep <= 0 {
 		keep = 12
 	}
 	msgs := conv.Messages
 	if len(msgs) > keep {
+		older = msgs[:len(msgs)-keep]
 		msgs = msgs[len(msgs)-keep:]
 	}
-	out := make([]AIChatMessage, 0, len(msgs))
 	for _, m := range msgs {
 		content := strings.TrimSpace(m.Content)
 		if content == "" {
 			continue
 		}
-		out = append(out, AIChatMessage{Role: string(m.Role), Content: content})
+		recent = append(recent, AIChatMessage{Role: string(m.Role), Content: content})
 	}
-	return out
+	return older, recent
+}
+
+// HistoryForModel 兼容旧签名：只返回最近若干轮。
+func (s *AIConversationService) HistoryForModel(conv *models.AIConversation, keep int) []AIChatMessage {
+	_, recent := s.HistorySplit(conv, keep)
+	return recent
+}
+
+// UpdateSummary 写入会话摘要（带归属校验）。
+func (s *AIConversationService) UpdateSummary(tenantID, userID, convID uint, summary string) error {
+	res := conversationScope(database.DB.Model(&models.AIConversation{}), tenantID, userID).
+		Where("id = ?", convID).Update("summary", strings.TrimSpace(summary))
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return errors.New("对话不存在")
+	}
+	return nil
 }
 
 // ---- 长期记忆 ----
@@ -204,7 +225,14 @@ func (s *AIConversationService) MemoriesFor(tenantID, userID, productID uint, li
 		q = q.Where("product_id = 0")
 	}
 	var list []models.AIMemory
-	q.Order("updated_at DESC").Limit(limit).Find(&list)
+	// 排序：先按「是否属于当前产品」优先（产品内记忆比全局记忆更具体），
+	// 再按更新时间。纯时间排序会让很久以前但很关键的偏好被新闲聊挤掉。
+	if productID != 0 {
+		q.Order(fmt.Sprintf("CASE WHEN product_id = %d THEN 0 ELSE 1 END, updated_at DESC", productID))
+	} else {
+		q.Order("updated_at DESC")
+	}
+	q.Limit(limit).Find(&list)
 	return list
 }
 

@@ -370,6 +370,11 @@ func (s *AIAssistantService) planWithClient(user models.User, gw platformClient,
 				plan.MessageID = msg.ID
 			}
 		}
+		// 落库之后让 Agent「长记忆」：必要时折叠摘要、从对话里提炼长期偏好/事实。
+		// 全部失败只影响增强能力，不影响本次已返回的计划。
+		if updated, err := convSvc.Get(user.TenantID, user.ID, plan.ConversationID); err == nil {
+			NewAIMemoryManager().refreshConversation(user, updated)
+		}
 	}
 
 	return plan, nil
