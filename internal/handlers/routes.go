@@ -220,6 +220,8 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		// 不占静默期；外部通知默认只渲染不发（send_notifications=true 才真发）。
 		authenticated.POST("/metrics/:metric_id/dry-run", middleware.RequireMetricAccess(), dryRunHandler.DryRunMetric)
 		authenticated.GET("/metrics/:metric_id/history", middleware.RequireMetricAccess(), metricHandler.GetMetricHistory)
+		// 历史导出 CSV：用户要拿数据去汇报/贴周报，没有导出就只能截图。
+		authenticated.GET("/metrics/:metric_id/history.csv", middleware.RequireMetricAccess(), metricHandler.ExportMetricHistory)
 		authenticated.GET("/products/:id/metrics/history", middleware.RequireProductAccess(), metricHandler.GetProductMetricsHistory)
 
 		// 提醒配置相关

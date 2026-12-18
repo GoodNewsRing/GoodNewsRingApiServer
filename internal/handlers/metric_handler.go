@@ -2,9 +2,11 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
@@ -779,4 +781,73 @@ func (h *MetricHandler) TriggerHttpPull(c *gin.Context) {
 			"message": "Metric data pulled successfully",
 		})
 	}
+}
+
+// ExportMetricHistory 把指标历史导出为 CSV（GET /api/metrics/:metric_id/history.csv）。
+//
+// 为什么做这个：用户要拿数据去汇报、算留存、贴到周报里——没有导出就只能截图。
+// 用 CSV 而不是 xlsx：零依赖、Excel/Numbers/Sheets 都能打开，也不会引入新的库。
+func (h *MetricHandler) ExportMetricHistory(c *gin.Context) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	metricID, err := strconv.ParseUint(c.Param("metric_id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid metric ID"})
+		return
+	}
+	metric, err := h.metricService.GetMetricByID(uint(metricID))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Metric not found"})
+		return
+	}
+	if !h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
+		!h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
+		return
+	}
+
+	days := 30
+	if v := c.Query("days"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 365 {
+			days = n
+		}
+	}
+	history, err := h.metricService.GetMetricHistory(uint(metricID), days)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get metric history"})
+		return
+	}
+
+	// CSV 里出现的用户可控文本（指标名）必须转义：逗号、引号、换行都会破坏结构。
+	unit := metric.Unit
+	c.Header("Content-Type", "text/csv; charset=utf-8")
+	c.Header("Content-Disposition",
+		fmt.Sprintf(`attachment; filename="metric-%d-history.csv"`, metric.ID))
+	var b strings.Builder
+	// Excel 打开无 BOM 的 UTF-8 CSV 会把中文当乱码（单位列首当其冲）。
+	// 加 UTF-8 BOM 是让「双击就能看」成立的最低成本做法。
+	b.WriteString("\ufeff")
+	b.WriteString("time,value,change,unit\n")
+	for _, r := range history {
+		b.WriteString(fmt.Sprintf("%s,%s,%s,%s\n",
+			r.CreatedAt.Format("2006-01-02 15:04:05"),
+			formatCSVNumber(r.Value), formatCSVNumber(r.Change), csvQuote(unit)))
+	}
+	c.String(http.StatusOK, b.String())
+}
+
+// formatCSVNumber 数字原样输出（不千分位），方便表格工具直接当数值列解析。
+func formatCSVNumber(v float64) string {
+	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
+// csvQuote 按 RFC 4180 转义：含逗号/引号/换行的字段要整体加引号并把引号翻倍。
+func csvQuote(s string) string {
+	if !strings.ContainsAny(s, ",\"\n\r") {
+		return s
+	}
+	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
 }
