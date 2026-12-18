@@ -68,6 +68,7 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 	aiHandler := NewAIHandler()
 	workbenchHandler := NewWorkbenchHandler()
 	aiConvHandler := NewAIConversationHandler()
+	dryRunHandler := NewDryRunHandler()
 
 	// AI 配额实例必须挂在 SetupRoutes 之外的生命周期上：每条路由闭包共享同一个
 	// 计数器，每次新建 engine（测试、重建路由）都各有一份，互不干扰。
@@ -164,6 +165,8 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		authenticated.POST("/notifications/:id/test", middleware.RequireNotificationAccess(), productNotificationHandler.TestNotification)
 		authenticated.POST("/notifications/test-config", productNotificationHandler.TestNotificationConfig)
 		authenticated.POST("/products/:id/notifications/test-all", middleware.RequireProductAccess(), productNotificationHandler.TestAllNotifications)
+		// 产品级试响：逐指标列出「会发生什么」，用于一键体检。
+		authenticated.POST("/products/:id/dry-run", middleware.RequireProductAccess(), dryRunHandler.DryRunProduct)
 		authenticated.POST("/notifications/test-template", productNotificationHandler.TestTemplate)
 
 		// 通知记录相关
@@ -210,6 +213,9 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		authenticated.POST("/metrics/:metric_id/report", middleware.RequireMetricAccess(), metricHandler.ReportMetric)
 		authenticated.POST("/metrics/:metric_id/sync-github", middleware.RequireMetricAccess(), metricHandler.SyncGitHubData)
 		authenticated.POST("/metrics/:metric_id/trigger-pull", middleware.RequireMetricAccess(), metricHandler.TriggerHttpPull)
+		// 试响：在真实增长到来前验证「配的这一套会不会响」。只求值、不落库、
+		// 不占静默期；外部通知默认只渲染不发（send_notifications=true 才真发）。
+		authenticated.POST("/metrics/:metric_id/dry-run", middleware.RequireMetricAccess(), dryRunHandler.DryRunMetric)
 		authenticated.GET("/metrics/:metric_id/history", middleware.RequireMetricAccess(), metricHandler.GetMetricHistory)
 		authenticated.GET("/products/:id/metrics/history", middleware.RequireProductAccess(), metricHandler.GetProductMetricsHistory)
 
