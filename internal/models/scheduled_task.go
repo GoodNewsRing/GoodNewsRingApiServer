@@ -23,6 +23,7 @@ const (
 	TaskTypeHttpPullBatch  ScheduledTaskType = "http_pull_batch"  // HTTP批量拉取数据
 	TaskTypeLogCleanup     ScheduledTaskType = "log_cleanup"      // 日志清理
 	TaskTypeGuestDataReset ScheduledTaskType = "guest_data_reset" // 游客数据重置
+	TaskTypeDailyDigest    ScheduledTaskType = "daily_digest"    // 每日摘要（按产品通知渠道发送）
 )
 
 // ScheduledTask 定时任务模型

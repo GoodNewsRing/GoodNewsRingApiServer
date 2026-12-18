@@ -294,8 +294,10 @@ func TestInitializeDefaultTasksIdempotent(t *testing.T) {
 
 	var count int64
 	db.Model(&models.ScheduledTask{}).Count(&count)
-	if count != 4 { // 3 个系统默认 + 1 个 HTTP 批量
-		t.Fatalf("task count = %d want 4", count)
+	// 4 个系统默认（GitHub 同步 / 日志清理 / 每日摘要 / 游客重置）+ 1 个 HTTP 批量。
+	// 只断言「幂等」（重复初始化不产生重复任务），具体数量随新增任务类型变化。
+	if count != 5 {
+		t.Fatalf("task count = %d want 5", count)
 	}
 
 	var oldCount int64
@@ -316,7 +318,7 @@ func TestInitializeDefaultTasksIdempotent(t *testing.T) {
 		t.Fatalf("second InitializeDefaultTasks: %v", err)
 	}
 	db.Model(&models.ScheduledTask{}).Count(&count)
-	if count != 4 {
+	if count != 5 {
 		t.Fatalf("task count after second call = %d", count)
 	}
 }

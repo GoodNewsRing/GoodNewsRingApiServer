@@ -90,6 +90,13 @@ type ProductNotification struct {
 	MaxRetries    int `json:"max_retries" gorm:"default:3"`     // 最大重试次数
 	RetryInterval int `json:"retry_interval" gorm:"default:30"` // 初始重试间隔（秒）
 
+	// 每日摘要：同一个渠道除了「变化时推送」，还可以每天固定时间推一条汇总。
+	// 只为已有渠道加开关，而不是新增一套「摘要渠道」——用户已经配好的微信/飞书
+	// 就是最合适的落点，再加一套渠道体系只会增加理解成本。
+	// DigestEnabled 为 true 时，每天 DigestTime（HH:MM，服务器本地时区）发送一次。
+	DigestEnabled bool   `json:"digest_enabled" gorm:"default:false"`
+	DigestTime    string `json:"digest_time" gorm:"type:varchar(10)"`
+
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
 	DeletedAt gorm.DeletedAt `json:"deleted_at" gorm:"index"`

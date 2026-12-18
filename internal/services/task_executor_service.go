@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/config"
@@ -41,6 +42,8 @@ func (s *TaskExecutorService) ExecuteTask(task *models.ScheduledTask) error {
 		output, err = s.executeLogCleanupTask(task)
 	case models.TaskTypeGuestDataReset:
 		output, err = s.executeGuestDataResetTask(task)
+	case models.TaskTypeDailyDigest:
+		output, err = s.executeDailyDigestTask(task)
 	default:
 		err = fmt.Errorf("不支持的任务类型: %s", task.Type)
 	}
@@ -657,5 +660,41 @@ func (s *TaskExecutorService) executeGuestDataResetTask(task *models.ScheduledTa
 		deletedProducts, deletedMetrics, deletedMembers, deletedReports, deletedPinnedProducts)
 	log.Printf("%s", output)
 
+	return output, nil
+}
+
+// executeDailyDigestTask 每分钟扫一遍「到点的摘要配置」，命中的产品各发一条摘要。
+//
+// 为什么是「每分钟扫」而不是「每个产品一个 cron 项」：产品的发送时间由用户在
+// 通知配置里改，改一次就重建 cron 项会让调度表随配置漂移；按分钟比对 HH:MM
+// 是无状态且自愈的——配置改了下一分钟自然生效。
+func (s *TaskExecutorService) executeDailyDigestTask(task *models.ScheduledTask) (string, error) {
+	svc := NewDigestService()
+	dues, err := svc.DigestDueProducts(time.Now())
+	if err != nil {
+		return "", fmt.Errorf("查询待发摘要失败: %v", err)
+	}
+	if len(dues) == 0 {
+		return "无需发送的摘要", nil
+	}
+	sent, failed := 0, 0
+	var errs []string
+	for _, productID := range dues {
+		if _, err := svc.SendDigestForProduct(productID, time.Now()); err != nil {
+			failed++
+			if len(errs) < 3 {
+				errs = append(errs, fmt.Sprintf("产品 %d: %v", productID, err))
+			}
+			continue
+		}
+		sent++
+	}
+	output := fmt.Sprintf("摘要发送完成: 成功 %d 个产品，失败 %d 个", sent, failed)
+	if len(errs) > 0 {
+		output += "；" + strings.Join(errs, "；")
+	}
+	if sent == 0 && failed > 0 {
+		return output, fmt.Errorf("所有摘要均发送失败")
+	}
 	return output, nil
 }

@@ -158,6 +158,8 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 
 		// 产品通知相关
 		authenticated.GET("/products/:id/notifications", middleware.RequireProductAccess(), productNotificationHandler.GetProductNotifications)
+		// 每日摘要预览：开启前先看到「昨天的摘要长什么样」，不发送。
+		authenticated.GET("/products/:id/digest/preview", middleware.RequireProductAccess(), productNotificationHandler.PreviewDigest)
 		authenticated.POST("/products/:id/notifications", middleware.RequireProductAccess(), productNotificationHandler.CreateNotification)
 		authenticated.GET("/notifications/:id", middleware.RequireNotificationAccess(), productNotificationHandler.GetNotificationByID)
 		authenticated.PUT("/notifications/:id", middleware.RequireNotificationAccess(), productNotificationHandler.UpdateNotification)

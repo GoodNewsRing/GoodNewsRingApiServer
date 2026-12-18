@@ -2,9 +2,12 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/services"
@@ -105,6 +108,23 @@ type notificationWriteRequest struct {
 	ContentTemplate  string  `json:"content_template"`
 	MaxRetries       int     `json:"max_retries"`
 	RetryInterval    int     `json:"retry_interval"`
+	// 每日摘要：复用该渠道，每天 DigestTime（HH:MM）推一条昨日汇总。
+	DigestEnabled bool   `json:"digest_enabled"`
+	DigestTime    string `json:"digest_time"`
+}
+
+// normalizeDigestTime 把摘要时间规范成 HH:MM；非法值直接拒绝，
+// 宁可让用户改，也不要存一个永远不会触发的字符串。
+func normalizeDigestTime(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "", nil
+	}
+	t, err := time.Parse("15:04", v)
+	if err != nil {
+		return "", fmt.Errorf("摘要时间格式应为 HH:MM")
+	}
+	return t.Format("15:04"), nil
 }
 
 // CreateNotification 创建通知配置
@@ -139,6 +159,12 @@ func (h *ProductNotificationHandler) CreateNotification(c *gin.Context) {
 		return
 	}
 
+	digestTime, err := normalizeDigestTime(req.DigestTime)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
 	notification := &models.ProductNotification{
 		ProductID:        uint(productID),
 		Name:             req.Name,
@@ -154,6 +180,8 @@ func (h *ProductNotificationHandler) CreateNotification(c *gin.Context) {
 		ContentTemplate:  req.ContentTemplate,
 		MaxRetries:       policy.MaxRetries,
 		RetryInterval:    policy.RetryInterval,
+		DigestEnabled:    req.DigestEnabled,
+		DigestTime:       digestTime,
 	}
 
 	err = h.service.CreateNotification(notification, userID.(uint))
@@ -200,6 +228,12 @@ func (h *ProductNotificationHandler) UpdateNotification(c *gin.Context) {
 		return
 	}
 
+	digestTime, err := normalizeDigestTime(req.DigestTime)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
 	updates := &models.ProductNotification{
 		Name:             req.Name,
 		Type:             req.Type,
@@ -214,6 +248,8 @@ func (h *ProductNotificationHandler) UpdateNotification(c *gin.Context) {
 		ContentTemplate:  req.ContentTemplate,
 		MaxRetries:       policy.MaxRetries,
 		RetryInterval:    policy.RetryInterval,
+		DigestEnabled:    req.DigestEnabled,
+		DigestTime:       digestTime,
 	}
 
 	err = h.service.UpdateNotification(uint(id), updates, userID.(uint))
@@ -534,4 +570,34 @@ func (h *ProductNotificationHandler) TestAllNotifications(c *gin.Context) {
 			"skipped": skipped,
 		},
 	})
+}
+
+// PreviewDigest 返回该产品「昨天摘要」的预览，不发送。
+//
+// 让用户在开启摘要前先看到长什么样：摘要的价值全在内容是否像一句人话，
+// 看不到效果就没人愿意打开这个开关。
+func (h *ProductNotificationHandler) PreviewDigest(c *gin.Context) {
+	productIDStr := c.Param("id")
+	productID, err := strconv.ParseUint(productIDStr, 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的产品ID"})
+		return
+	}
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "未授权"})
+		return
+	}
+	// 复用通知列表的归属校验：读摘要与读通知配置同权。
+	if _, err := h.service.GetProductNotifications(uint(productID), userID.(uint)); err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+		return
+	}
+
+	res, err := services.NewDigestService().BuildDigest(uint(productID), time.Now())
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"digest": res})
 }

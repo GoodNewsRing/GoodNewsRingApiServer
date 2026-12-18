@@ -116,6 +116,10 @@ func (s *ProductNotificationService) UpdateNotification(id uint, updates *models
 		"content_template":  updates.ContentTemplate,
 		"max_retries":       updates.MaxRetries,
 		"retry_interval":    updates.RetryInterval,
+		// 每日摘要开关必须一起写：否则「在界面上开了摘要」保存后不生效，
+		// 这是本仓库此前出现过的同类缺陷（更新只写部分字段）。
+		"digest_enabled": updates.DigestEnabled,
+		"digest_time":    updates.DigestTime,
 	}
 
 	err = db.Model(existingNotification).Updates(updateData).Error

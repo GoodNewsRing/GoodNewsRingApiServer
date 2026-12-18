@@ -1,0 +1,255 @@
+package services
+
+import (
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
+)
+
+// DigestService 生成并发送「每日摘要」。
+//
+// 为什么做规则版而不是让 AI 写：摘要的价值在「每天都稳定出现」，不在文采。
+// 规则版可测试、零成本、不依赖模型配置；AI 版可以作为措辞增强，但不能成为
+// 这条留存链路的单点依赖（模型没配好时摘要就发不出来，等于没有留存锚点）。
+//
+// 落点选择：复用产品已有的通知渠道（ProductNotification.DigestEnabled），
+// 而不是新建一套「摘要渠道」——用户已经配好的微信/飞书就是最自然的收件箱。
+type DigestService struct {
+	metrics       *MetricService
+	notifications *ProductNotificationService
+	notifier      *NotificationService
+	records       *NotificationRecordService
+}
+
+func NewDigestService() *DigestService {
+	return &DigestService{
+		metrics:       NewMetricService(),
+		notifications: NewProductNotificationService(),
+		notifier:      NewNotificationService(),
+		records:       NewNotificationRecordService(),
+	}
+}
+
+// DigestResult 是一次摘要生成的结果，供接口与任务日志展示。
+type DigestResult struct {
+	ProductID     uint     `json:"product_id"`
+	ProductName   string   `json:"product_name"`
+	Title         string   `json:"title"`
+	Content       string   `json:"content"`
+	GrownMetrics  int      `json:"grown_metrics"`
+	DroppedMetrics int     `json:"dropped_metrics"`
+	TriggeredEvents int    `json:"triggered_events"`
+	SuppressedEvents int   `json:"suppressed_events"`
+	BrokenChannels int     `json:"broken_channels"`
+	Delivered      bool     `json:"delivered"`
+	DeliveryError  string   `json:"delivery_error,omitempty"`
+}
+
+// metricDigestLine 是摘要里的一行指标变化。
+type metricDigestLine struct {
+	Name   string
+	Old    float64
+	New    float64
+	Unit   string
+	Change float64
+}
+
+// BuildDigest 生成某产品的「昨日摘要」文本。
+//
+// 时间窗口按服务器本地时区的「昨天 00:00 → 今天 00:00」计算：用户说的「昨天」
+// 就是日历意义上的昨天，不是「过去 24 小时」。
+func (s *DigestService) BuildDigest(productID uint, now time.Time) (*DigestResult, error) {
+	if productID == 0 {
+		return nil, fmt.Errorf("缺少 product_id")
+	}
+	var product models.Product
+	if err := database.DB.First(&product, productID).Error; err != nil {
+		return nil, fmt.Errorf("产品不存在")
+	}
+
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, -1)
+	dayEnd := dayStart.AddDate(0, 0, 1)
+
+	res := &DigestResult{ProductID: product.ID, ProductName: product.Name}
+
+	// 1) 每个指标「昨天最后一次值」与「昨天之前最后一次值」的差：
+	//    直接数上报条数没有意义，用户要的是「涨了多少」。
+	var metrics []models.Metric
+	database.DB.Where("product_id = ? AND enabled = ?", product.ID, true).Find(&metrics)
+	lines := make([]metricDigestLine, 0, len(metrics))
+	for _, m := range metrics {
+		last, before, ok := s.metricValuesAround(m.ID, dayStart)
+		if !ok {
+			continue
+		}
+		line := metricDigestLine{Name: m.Name, Old: before, New: last, Unit: m.Unit, Change: last - before}
+		if line.Change > 0 {
+			res.GrownMetrics++
+		} else if line.Change < 0 {
+			res.DroppedMetrics++
+		}
+		lines = append(lines, line)
+	}
+
+	// 2) 昨日事件与其中「为什么没响」的比例。被静默期抑制的次数是用户最想知道
+	//    却最难看懂的数字（「明明涨了为什么没响」就是它）。
+	var events []models.ScreenEvent
+	database.DB.Where("product_id = ? AND created_at >= ? AND created_at < ?", product.ID, dayStart, dayEnd).
+		Find(&events)
+	for _, e := range events {
+		if strings.Contains(e.TriggerDetail, `"status":"cooldown"`) ||
+			strings.Contains(e.TriggerDetail, `"status":"not_matched"`) {
+			res.SuppressedEvents++
+		} else {
+			res.TriggeredEvents++
+		}
+	}
+
+	// 3) 通知渠道健康度：昨天有没有发不出去的。渠道坏了 = 不再回来了。
+	var notifications []models.ProductNotification
+	database.DB.Where("product_id = ?", product.ID).Find(&notifications)
+	ids := make([]uint, 0, len(notifications))
+	for _, n := range notifications {
+		ids = append(ids, n.ID)
+	}
+	for _, stat := range s.records.GetAvailabilityForConfigs(ids) {
+		if stat != nil && (stat.Availability == models.AvailabilityBroken || stat.Availability == models.AvailabilityDegraded) {
+			res.BrokenChannels++
+		}
+	}
+
+	res.Title = fmt.Sprintf("📊 %s 昨日摘要", product.Name)
+	res.Content = s.renderDigestBody(product.Name, lines, res)
+	return res, nil
+}
+
+// metricValuesAround 返回指标在 dayStart 之前最后一次值、以及当天最后一次值。
+// 当天没有任何上报时返回 ok=false（不出现在摘要里，避免一整屏「无变化」）。
+func (s *DigestService) metricValuesAround(metricID uint, dayStart time.Time) (last, before float64, ok bool) {
+	var today models.MetricReport
+	if err := database.DB.Where("metric_id = ? AND created_at >= ? AND created_at < ?",
+		metricID, dayStart, dayStart.AddDate(0, 0, 1)).
+		Order("created_at DESC, id DESC").First(&today).Error; err != nil {
+		return 0, 0, false
+	}
+	var prev models.MetricReport
+	if err := database.DB.Where("metric_id = ? AND created_at < ?", metricID, dayStart).
+		Order("created_at DESC, id DESC").First(&prev).Error; err != nil {
+		// 昨天是第一条数据：以 0 为基准，变化量就是当前值。
+		return today.Value, 0, true
+	}
+	return today.Value, prev.Value, true
+}
+
+// renderDigestBody 把事实拼成人话。纯模板，不调模型。
+func (s *DigestService) renderDigestBody(productName string, lines []metricDigestLine, res *DigestResult) string {
+	var b strings.Builder
+	if len(lines) == 0 {
+		b.WriteString("昨天没有新的指标上报。\n")
+	} else {
+		b.WriteString("昨日指标变化：\n")
+		for _, l := range lines {
+			if l.Change == 0 {
+				b.WriteString(fmt.Sprintf("· %s 持平（%s%s）\n", l.Name, formatDigestNumber(l.New), l.Unit))
+				continue
+			}
+			arrow := "↑"
+			if l.Change < 0 {
+				arrow = "↓"
+			}
+			b.WriteString(fmt.Sprintf("· %s %s %s%s（%s → %s%s）\n",
+				l.Name, arrow, formatDigestNumber(absFloat(l.Change)), l.Unit,
+				formatDigestNumber(l.Old), formatDigestNumber(l.New), l.Unit))
+		}
+	}
+	b.WriteString(fmt.Sprintf("\n昨日触发了 %d 次提醒", res.TriggeredEvents))
+	if res.SuppressedEvents > 0 {
+		b.WriteString(fmt.Sprintf("，另有 %d 次被静默期或条件挡下（可在事件页查看原因）", res.SuppressedEvents))
+	}
+	b.WriteString("。\n")
+	if res.BrokenChannels > 0 {
+		b.WriteString(fmt.Sprintf("⚠️ 有 %d 个通知渠道最近发送失败，可能收不到提醒。\n", res.BrokenChannels))
+	}
+	return b.String()
+}
+
+// formatDigestNumber 大数字用千分位，小数保留两位；摘要里最忌讳一串裸浮点数。
+func formatDigestNumber(v float64) string {
+	if v == float64(int64(v)) {
+		whole := fmt.Sprintf("%d", int64(v))
+		// 插入千分位
+		var out []byte
+		for i, c := range whole {
+			if i > 0 && (len(whole)-i)%3 == 0 && c != '-' {
+				out = append(out, ',')
+			}
+			out = append(out, byte(c))
+		}
+		return string(out)
+	}
+	return fmt.Sprintf("%.2f", v)
+}
+
+// SendDigestForProduct 生成并发送摘要到该产品的所有 DigestEnabled 渠道。
+//
+// 每条发送都走正式 SendNotification 并落通知记录，因此摘要的到达情况也能在
+// 通知记录的可用性里看到，不需要另一套观测。
+func (s *DigestService) SendDigestForProduct(productID uint, now time.Time) (*DigestResult, error) {
+	res, err := s.BuildDigest(productID, now)
+	if err != nil {
+		return nil, err
+	}
+
+	var targets []models.ProductNotification
+	if err := database.DB.Where("product_id = ? AND digest_enabled = ? AND enabled = ?",
+		productID, true, true).Find(&targets).Error; err != nil {
+		return res, err
+	}
+	if len(targets) == 0 {
+		return res, fmt.Errorf("没有启用每日摘要的通知渠道")
+	}
+
+	var firstErr error
+	for i := range targets {
+		if err := s.notifier.SendNotification(&targets[i], res.Title, res.Content); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			log.Printf("[DIGEST] 产品 %d 摘要发送失败（渠道 %d）: %v", productID, targets[i].ID, err)
+			continue
+		}
+		res.Delivered = true
+		_ = s.records.RecordManualTest(targets[i].ID, nil)
+	}
+	if firstErr != nil && !res.Delivered {
+		res.DeliveryError = firstErr.Error()
+	}
+	return res, nil
+}
+
+// DigestDueProducts 返回当前时刻应该发摘要的产品与渠道。
+//
+// 判定口径：DigestEnabled 且 DigestTime（HH:MM）与当前时分相同。
+// 由每分钟运行的调度任务调用，因此不需要存「已发过没」的状态；
+// 同一分钟重复执行由调用方按分钟去重（任务粒度是每分钟一次）。
+func (s *DigestService) DigestDueProducts(now time.Time) ([]uint, error) {
+	hm := now.Format("15:04")
+	var rows []struct {
+		ProductID uint
+	}
+	if err := database.DB.Model(&models.ProductNotification{}).
+		Select("DISTINCT product_id").
+		Where("digest_enabled = ? AND enabled = ? AND digest_time = ?", true, true, hm).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]uint, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.ProductID)
+	}
+	return out, nil
+}

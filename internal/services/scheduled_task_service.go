@@ -341,6 +341,14 @@ func (s *ScheduledTaskService) createSystemDefaultTasks() error {
 			Config:      `{"retention_days": 30}`,
 		},
 		{
+			Name:        "每日摘要发送任务",
+			Type:        models.TaskTypeDailyDigest,
+			Description: "每分钟扫描到点的摘要配置，按产品通知渠道发送昨日摘要",
+			CronExpr:    "0 * * * * *", // 每分钟第 0 秒执行
+			Status:      models.TaskStatusActive,
+			Config:      `{}`,
+		},
+		{
 			Name:        "游客数据重置任务",
 			Type:        models.TaskTypeGuestDataReset,
 			Description: "每天零点重置游客账号的所有数据，保持体验环境干净",
