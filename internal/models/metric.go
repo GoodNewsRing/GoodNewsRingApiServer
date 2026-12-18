@@ -17,6 +17,12 @@ type Metric struct {
 	Enabled     bool           `json:"enabled" gorm:"default:true"`                // 是否启用
 	Config      string         `json:"config" gorm:"type:text"`                    // 配置信息（JSON格式），如GitHub仓库URL等
 	LastPullAt  *time.Time     `json:"last_pull_at,omitempty" gorm:"default:null"` // HTTP Pull指标的最后拉取时间
+	// TargetValue 是该指标的目标值（0 表示未设目标）。设了之后，看板与指标卡会展示
+	// 「x / 目标 y，还差 z」；「跨过目标时提醒」直接复用已有的 compare 触发条件
+	// （边沿触发语义正是「从另一侧跨过来」），不需要新增条件类型。
+	TargetValue float64 `json:"target_value" gorm:"default:0"`
+	// TargetDate 是目标达成期限（可空），用于展示「还剩几天」。
+	TargetDate *time.Time `json:"target_date,omitempty" gorm:"default:null"`
 	CreatedAt   time.Time      `json:"created_at"`
 	UpdatedAt   time.Time      `json:"updated_at"`
 	DeletedAt   gorm.DeletedAt `json:"deleted_at" gorm:"index"`

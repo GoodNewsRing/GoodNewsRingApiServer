@@ -461,27 +461,30 @@ func (s *MetricService) GetProductMetricsHistory(productID uint, days int) (map[
 	return history, nil
 }
 
-// UpdateMetric 更新指标信息
+// UpdateMetric 更新指标信息。
+//
+// 用**全量字段**更新而不是 model.Updates：后者只写非零值，导致「把目标值/目标日期
+// 清空」永远存不进去（0 与 nil 都是零值），而「清空目标」是用户会真实做的操作。
 func (s *MetricService) UpdateMetric(metricID uint, metric *models.Metric) error {
-	// 获取原始指标信息
 	var oldMetric models.Metric
 	if err := database.DB.First(&oldMetric, metricID).Error; err != nil {
 		return err
 	}
 
-	// 更新指标
-	if err := database.DB.Model(&models.Metric{}).Where("id = ?", metricID).Updates(metric).Error; err != nil {
+	updates := map[string]interface{}{
+		"name":         metric.Name,
+		"description":  metric.Description,
+		"type":         metric.Type,
+		"unit":         metric.Unit,
+		"audio_file":   metric.AudioFile,
+		"enabled":      metric.Enabled,
+		"config":       metric.Config,
+		"target_value": metric.TargetValue,
+		"target_date":  metric.TargetDate,
+	}
+	if err := database.DB.Model(&models.Metric{}).Where("id = ?", metricID).Updates(updates).Error; err != nil {
 		return err
 	}
-
-	// 获取更新后的指标信息
-	var updatedMetric models.Metric
-	if err := database.DB.First(&updatedMetric, metricID).Error; err != nil {
-		return err
-	}
-
-	// 注意：HTTP Pull任务现在由统一的批量任务处理，不再为每个指标单独管理任务
-
 	return nil
 }
 

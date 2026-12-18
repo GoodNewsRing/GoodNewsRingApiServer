@@ -153,6 +153,9 @@ func (h *MetricHandler) GetProductDashboardMetrics(c *gin.Context) {
 			"name": metric.Name,
 			"unit": metric.Unit,
 			"type": metric.Type,
+			// 目标值是公开大屏也要看到的东西：会议室里最常问的是「离目标还差多少」。
+			"target_value": metric.TargetValue,
+			"target_date":  metric.TargetDate,
 		}
 
 		// 如果有最新报告数据，添加数值和变化信息
@@ -172,6 +175,11 @@ func (h *MetricHandler) GetProductDashboardMetrics(c *gin.Context) {
 			dashboardMetric["value"] = 0
 			dashboardMetric["change"] = 0
 			dashboardMetric["changeType"] = "increase"
+		}
+		if metric.TargetValue > 0 {
+			current, _ := dashboardMetric["value"].(float64)
+			dashboardMetric["progress_percent"] = calculateTargetProgress(current, metric.TargetValue)
+			dashboardMetric["remaining"] = metric.TargetValue - current
 		}
 
 		dashboardMetrics = append(dashboardMetrics, dashboardMetric)

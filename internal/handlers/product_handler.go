@@ -369,20 +369,27 @@ func (h *ProductHandler) addCurrentValuesToProduct(product *models.Product) map[
 				"description": metric.Description,
 				"unit":        metric.Unit,
 				"type":        metric.Type,
-				"enabled":     metric.Enabled,
-				"config":      metric.Config,
-				"created_at":  metric.CreatedAt,
-				"updated_at":  metric.UpdatedAt,
+				"enabled":      metric.Enabled,
+				"config":       metric.Config,
+				"target_value": metric.TargetValue,
+				"target_date":  metric.TargetDate,
+				"created_at":   metric.CreatedAt,
+				"updated_at":   metric.UpdatedAt,
 			}
 
-			// 获取最新的指标报告来获取当前值
+			// 获取最新的指标报告来获取当前值；同时算进度，前端不必自己重复实现
+			// 「除以目标」的口径（除零、超过 100% 的处理都在一处）。
 			var latestReport models.MetricReport
+			current := float64(0)
 			if err := database.DB.Where("metric_id = ?", metric.ID).
-				Order("created_at DESC").
+				Order("created_at DESC, id DESC").
 				First(&latestReport).Error; err == nil {
-				metricMap["current_value"] = latestReport.Value
-			} else {
-				metricMap["current_value"] = 0
+				current = latestReport.Value
+			}
+			metricMap["current_value"] = current
+			if metric.TargetValue > 0 {
+				metricMap["progress_percent"] = calculateTargetProgress(current, metric.TargetValue)
+				metricMap["remaining"] = metric.TargetValue - current
 			}
 
 			metricsWithCurrentValue[i] = metricMap
@@ -546,4 +553,21 @@ func getBaseURL(c *gin.Context) string {
 	}
 
 	return fmt.Sprintf("%s://%s", scheme, host)
+}
+
+// calculateTargetProgress 计算目标进度百分比。
+// 口径固定在一处：目标 <= 0 视为未设目标（返回 0）；超过目标时封顶 100，
+// 但 remaining 仍可能为负——前端据此显示「已超目标」而不是把进度条撑爆。
+func calculateTargetProgress(current, target float64) float64 {
+	if target <= 0 {
+		return 0
+	}
+	p := (current / target) * 100
+	if p > 100 {
+		return 100
+	}
+	if p < 0 {
+		return 0
+	}
+	return p
 }
