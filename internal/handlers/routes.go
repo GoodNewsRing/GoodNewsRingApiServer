@@ -69,6 +69,7 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 	workbenchHandler := NewWorkbenchHandler()
 	aiConvHandler := NewAIConversationHandler()
 	dryRunHandler := NewDryRunHandler()
+	healthCheckHandler := NewHealthCheckHandler()
 
 	// AI 配额实例必须挂在 SetupRoutes 之外的生命周期上：每条路由闭包共享同一个
 	// 计数器，每次新建 engine（测试、重建路由）都各有一份，互不干扰。
@@ -242,6 +243,10 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 
 		// 桌面聚合数据（仪表盘与产品卡用；单请求返回跨产品摘要，避免前端 N+1）
 		authenticated.GET("/workbench/overview", workbenchHandler.GetOverview)
+
+		// 配置体检：把「配了但不会响」变成可解释的问题清单（只读）。
+		authenticated.GET("/health-check", healthCheckHandler.GetUserHealth)
+		authenticated.GET("/products/:id/health-check", middleware.RequireProductAccess(), healthCheckHandler.GetProductHealth)
 
 		// AI 对话助手（两阶段：规划 → 授权执行；仅交互式登录用户）
 		//
