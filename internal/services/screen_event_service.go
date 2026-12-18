@@ -557,3 +557,51 @@ func (s *ScreenEventService) GetEventsByType(productID uint, eventType string, l
 	err := query.Find(&events).Error
 	return events, err
 }
+
+// CrossProductUnreadEvent 是跨产品收件箱里的一条事件，带产品名便于直接展示。
+type CrossProductUnreadEvent struct {
+	models.ScreenEvent
+	ProductName string `json:"product_name"`
+}
+
+// GetUnreadEventsForUser 返回该用户可访问的全部产品的未读事件（跨产品收件箱）。
+//
+// 归属过滤在 SQL 里完成：只查「用户是所有者或成员」的产品，避免把别人的事件
+// 带出来；管理员不在这里放行（收件箱是「我的」视角，不是后台审计）。
+func (s *ScreenEventService) GetUnreadEventsForUser(userID uint, limit int) ([]CrossProductUnreadEvent, error) {
+	if userID == 0 {
+		return nil, fmt.Errorf("缺少 user_id")
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	var rows []CrossProductUnreadEvent
+	err := database.DB.
+		Table("screen_events e").
+		Select("e.*, p.name AS product_name").
+		Joins("JOIN products p ON p.id = e.product_id").
+		Joins("JOIN users u ON u.id = ?", userID).
+		Where("e.is_read = ? AND e.deleted_at IS NULL AND p.deleted_at IS NULL", false).
+		Where("p.tenant_id = u.tenant_id").
+		Where(`(p.owner_id = ? OR p.id IN (SELECT product_id FROM product_members WHERE user_id = ?))`, userID, userID).
+		Order("e.created_at DESC").
+		Limit(limit).
+		Scan(&rows).Error
+	return rows, err
+}
+
+// MarkAllEventsReadForUser 把该用户可访问产品的未读事件全部标记为已读。
+// 收件箱的「全部已读」必须只影响自己的产品。
+func (s *ScreenEventService) MarkAllEventsReadForUser(userID uint) (int64, error) {
+	if userID == 0 {
+		return 0, fmt.Errorf("缺少 user_id")
+	}
+	sub := database.DB.Model(&models.ProductMember{}).Select("product_id").Where("user_id = ?", userID)
+	res := database.DB.Model(&models.ScreenEvent{}).
+		Where("is_read = ?", false).
+		Where("product_id IN (?)", database.DB.Model(&models.Product{}).Select("id").
+			Where("deleted_at IS NULL").
+			Where("owner_id = ? OR id IN (?)", userID, sub)).
+		Update("is_read", true)
+	return res.RowsAffected, res.Error
+}

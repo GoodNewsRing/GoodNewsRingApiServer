@@ -283,6 +283,9 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		authenticated.GET("/github-api-tokens/active", githubApiTokenHandler.GetActiveTokens)
 
 		// 大屏事件相关
+		// 跨产品收件箱：一进来就知道「今天发生了什么」，不必逐个产品点。
+		authenticated.GET("/inbox/events", screenEventHandler.GetMyUnreadEvents)
+		authenticated.PUT("/inbox/read-all", screenEventHandler.MarkMyEventsRead)
 		authenticated.GET("/screen-events/products/:product_id/unread", middleware.RequireProductAccess(), screenEventHandler.GetUnreadEvents)
 		authenticated.GET("/screen-events/products/:product_id/recent", middleware.RequireProductAccess(), screenEventHandler.GetRecentEvents)
 		authenticated.GET("/screen-events/products/:product_id/stats", middleware.RequireProductAccess(), screenEventHandler.GetEventStats)

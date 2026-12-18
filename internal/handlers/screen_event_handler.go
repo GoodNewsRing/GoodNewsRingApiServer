@@ -296,3 +296,41 @@ func (h *ScreenEventHandler) CreateTestEvent(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{"message": "Test event created successfully"})
 }
+
+// GetMyUnreadEvents 跨产品收件箱：当前用户所有可访问产品的未读事件。
+// GET /api/inbox/events
+func (h *ScreenEventHandler) GetMyUnreadEvents(c *gin.Context) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	limit := 50
+	if v := c.Query("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 200 {
+			limit = n
+		}
+	}
+	events, err := h.screenEventService.GetUnreadEventsForUser(userID.(uint), limit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"events": events, "count": len(events)})
+}
+
+// MarkMyEventsRead 把当前用户可访问产品的未读事件全部标记为已读。
+// PUT /api/inbox/read-all
+func (h *ScreenEventHandler) MarkMyEventsRead(c *gin.Context) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	affected, err := h.screenEventService.MarkAllEventsReadForUser(userID.(uint))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "affected": affected})
+}
