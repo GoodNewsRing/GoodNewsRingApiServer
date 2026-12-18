@@ -55,8 +55,18 @@ func (s *TodoForAIService) SyncProjects(userID uint) error {
 	// 使用第一个有效的token
 	token := tokens[0]
 
+	// Token 在数据库中是加密存储的，调用外部 API 前必须解密，
+	// 否则会把密文当作 Bearer Token 发出去。
+	plainToken, err := tokenService.GetDecryptedToken(token.ID)
+	if err != nil {
+		syncLog.Status = "failed"
+		syncLog.Message = fmt.Sprintf("解密GitHub API Token失败: %v", err)
+		database.DB.Save(syncLog)
+		return fmt.Errorf("解密GitHub API Token失败: %v", err)
+	}
+
 	// 调用Todo For AI API获取项目列表
-	projects, err := s.fetchProjects(token.Token)
+	projects, err := s.fetchProjects(plainToken)
 	if err != nil {
 		syncLog.Status = "failed"
 		syncLog.Message = fmt.Sprintf("获取项目列表失败: %v", err)
@@ -205,8 +215,14 @@ func (s *TodoForAIService) CreateTask(userID uint, projectName string, task *mod
 	// 使用第一个有效的token
 	token := tokens[0]
 
+	// Token 在数据库中是加密存储的，调用外部 API 前必须解密。
+	plainToken, err := tokenService.GetDecryptedToken(token.ID)
+	if err != nil {
+		return fmt.Errorf("解密GitHub API Token失败: %v", err)
+	}
+
 	// 调用Todo For AI API创建任务
-	return s.createTaskAPI(token.Token, projectName, task)
+	return s.createTaskAPI(plainToken, projectName, task)
 }
 
 // createTaskAPI 调用Todo For AI API创建任务
@@ -267,8 +283,14 @@ func (s *TodoForAIService) SubmitTaskFeedback(userID uint, feedback *models.Todo
 	// 使用第一个有效的token
 	token := tokens[0]
 
+	// Token 在数据库中是加密存储的，调用外部 API 前必须解密。
+	plainToken, err := tokenService.GetDecryptedToken(token.ID)
+	if err != nil {
+		return fmt.Errorf("解密GitHub API Token失败: %v", err)
+	}
+
 	// 调用Todo For AI API提交反馈
-	return s.submitFeedbackAPI(token.Token, feedback)
+	return s.submitFeedbackAPI(plainToken, feedback)
 }
 
 // submitFeedbackAPI 调用Todo For AI API提交反馈

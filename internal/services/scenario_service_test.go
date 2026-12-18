@@ -102,6 +102,7 @@ func TestScenarioLaunchWatchUsesThreshold(t *testing.T) {
 		t.Fatal("no alerts created")
 	}
 	hasThreshold := false
+	sawIssueGrowth := false
 	for _, a := range alerts {
 		var cond models.TriggerCondition
 		if err := json.Unmarshal([]byte(a.TriggerCondition), &cond); err != nil {
@@ -113,9 +114,20 @@ func TestScenarioLaunchWatchUsesThreshold(t *testing.T) {
 				t.Fatalf("threshold alert should have cooldown, got %d", a.CooldownMinutes)
 			}
 		}
+		// 「Issue 增长提醒」必须按增长触发：文案写的是 Issue 增长，条件用 decrease
+		// 会在 Issue 被关闭时才响，和场景描述完全相反。
+		if a.Name == "Issue 增长提醒" {
+			if cond.Type != models.TriggerConditionTypeAny {
+				t.Fatalf("issue alert should fire on growth (any), got %q", cond.Type)
+			}
+			sawIssueGrowth = true
+		}
 	}
 	if !hasThreshold {
 		t.Fatal("launch watch should include an absolute-threshold alert")
+	}
+	if !sawIssueGrowth {
+		t.Fatal("launch watch should include an Issue growth alert")
 	}
 }
 
@@ -551,5 +563,250 @@ func TestScenarioCustomPushValueField(t *testing.T) {
 	}
 	if cfg["valueField"] != "value" {
 		t.Fatalf("valueField = %v, want \"value\" (cURL 示例按 {\"value\": N} 上报)", cfg["valueField"])
+	}
+}
+
+// 回归：场景被「一键接入」反复点击时不能累积同名指标与同名提醒。
+// 同名提醒重复会让大屏对同一次增长连播两遍。
+func TestScenarioReapplyDoesNotDuplicateAlertsOrMetrics(t *testing.T) {
+	db := newServices1DB(t)
+	owner := seedScenarioOwner(t, db, "reapply")
+	product := models.Product{Name: "已有", OwnerID: owner.ID, WebhookToken: "wh-reapply"}
+	if err := db.Create(&product).Error; err != nil {
+		t.Fatalf("create product: %v", err)
+	}
+	svc := NewScenarioService()
+	req := ScenarioApplyRequest{
+		ProductID:  product.ID,
+		GithubRepo: "https://github.com/o/r",
+	}
+
+	for i := 0; i < 3; i++ {
+		if _, err := svc.ApplyScenario(owner.ID, 0, "github_star_celebrate", req); err != nil {
+			t.Fatalf("apply #%d: %v", i+1, err)
+		}
+	}
+
+	var alerts int64
+	db.Model(&models.MetricAlert{}).
+		Where("metric_id IN (?)", db.Model(&models.Metric{}).Select("id").Where("product_id = ?", product.ID)).
+		Count(&alerts)
+	if alerts != 3 {
+		t.Fatalf("want 3 alerts (gong + speech + celebrate), got %d", alerts)
+	}
+
+	// Push 场景同理：同名的上报指标只保留一个。
+	_, err := svc.ApplyScenario(owner.ID, 0, "custom_push_celebrate", ScenarioApplyRequest{
+		ProductID: product.ID, MetricName: "今日订单", MetricUnit: "单",
+	})
+	if err != nil {
+		t.Fatalf("push apply: %v", err)
+	}
+	second, err := svc.ApplyScenario(owner.ID, 0, "custom_push_celebrate", ScenarioApplyRequest{
+		ProductID: product.ID, MetricName: "今日订单", MetricUnit: "单",
+	})
+	if err != nil {
+		t.Fatalf("second push apply: %v", err)
+	}
+	var metricCount int64
+	db.Model(&models.Metric{}).Where("product_id = ? AND name = ?", product.ID, "今日订单").Count(&metricCount)
+	if metricCount != 1 {
+		t.Fatalf("push metric duplicated, got %d", metricCount)
+	}
+	if len(second.MetricIDs) != 1 || second.WebhookURL == "" || second.AuthToken == "" {
+		t.Fatalf("reused push result must still expose credentials: %+v", second)
+	}
+}
+
+// 回归：应用场景到已有产品时，表单里的描述/主页/名称必须落库。
+// 此前只比对仓库，用户填的描述被静默丢弃。
+func TestScenarioApplyToExistingUpdatesProductFields(t *testing.T) {
+	db := newServices1DB(t)
+	owner := seedScenarioOwner(t, db, "existing-fields")
+	product := models.Product{Name: "旧名", OwnerID: owner.ID, WebhookToken: "wh-fields"}
+	if err := db.Create(&product).Error; err != nil {
+		t.Fatalf("create product: %v", err)
+	}
+
+	svc := NewScenarioService()
+	_, err := svc.ApplyScenario(owner.ID, 0, "github_star_celebrate", ScenarioApplyRequest{
+		ProductID:   product.ID,
+		ProductName: "新名",
+		GithubRepo:  "https://github.com/o/r",
+		Description: "场景里填的描述",
+		HomepageURL: "https://example.com",
+	})
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+
+	var reloaded models.Product
+	db.First(&reloaded, product.ID)
+	if reloaded.Name != "新名" || reloaded.Description != "场景里填的描述" ||
+		reloaded.HomepageURL != "https://example.com" || reloaded.GithubRepo != "https://github.com/o/r" {
+		t.Fatalf("product fields not applied: %+v", reloaded)
+	}
+
+	// 空字段不覆盖：再次应用（仓库照传、描述留空）时原有描述必须保留。
+	if _, err := svc.ApplyScenario(owner.ID, 0, "github_star_celebrate", ScenarioApplyRequest{
+		ProductID: product.ID, GithubRepo: "https://github.com/o/r",
+	}); err != nil {
+		t.Fatalf("apply without description: %v", err)
+	}
+	db.First(&reloaded, product.ID)
+	if reloaded.Description != "场景里填的描述" || reloaded.Name != "新名" {
+		t.Fatalf("empty fields must not clear product: %+v", reloaded)
+	}
+}
+
+// 回归：npm / PyPI 包场景由包名拼出拉取地址。包名非法或接口不可用时不建产品。
+func TestScenarioNpmPackageWatch(t *testing.T) {
+	db := newServices1DB(t)
+	owner := seedScenarioOwner(t, db, "npm")
+	svc := NewScenarioService()
+
+	// 包名非法时必须在建产品之前被挡下来，不留下任何产品。
+	if _, err := svc.ApplyScenario(owner.ID, 0, "npm_package_watch", ScenarioApplyRequest{
+		ProductName: "npm 假包", NPMPackage: "../../etc/passwd",
+	}); err == nil {
+		t.Fatal("bad package name should fail")
+	}
+	var count int64
+	db.Model(&models.Product{}).Where("owner_id = ?", owner.ID).Count(&count)
+	if count != 0 {
+		t.Fatalf("failed scenario must not leave products, got %d", count)
+	}
+
+	// 两个包名字段同时出现时按场景取 npm_package（此处 npm_package 为空，PyPI 有值，
+	// 应被判为「包名不能为空」而不是误用 PyPI 的值去建产品）。
+	if _, err := svc.ApplyScenario(owner.ID, 0, "npm_package_watch", ScenarioApplyRequest{
+		ProductName: "npm 混淆", PyPIPackage: "fastapi",
+	}); err == nil {
+		t.Fatal("npm scenario must not read pypi_package")
+	}
+	db.Model(&models.Product{}).Where("owner_id = ?", owner.ID).Count(&count)
+	if count != 0 {
+		t.Fatalf("mismatched field must not create product, got %d", count)
+	}
+}
+
+// 包名模板的取值字段与接口必须与 pypistats / npm 官方返回结构一致。
+func TestPackagePullSpecs(t *testing.T) {
+	npm := npmPackagePull("vite")
+	if npm.APIURL != "https://api.npmjs.org/downloads/point/last-week/vite" || npm.ValuePath != "downloads" {
+		t.Fatalf("npm spec = %+v", npm)
+	}
+	pypi := pypiPackagePull("fastapi")
+	if pypi.APIURL != "https://pypistats.org/api/packages/fastapi/recent" || pypi.ValuePath != "data.last_day" {
+		t.Fatalf("pypi spec = %+v", pypi)
+	}
+	gem := rubygemPull("rails")
+	if gem.APIURL != "https://rubygems.org/api/v1/gems/rails.json" || gem.ValuePath != "downloads" || gem.Field != "rubygem_name" {
+		t.Fatalf("rubygem spec = %+v", gem)
+	}
+	bili := bilibiliFansPull("546195")
+	if bili.APIURL != "https://api.bilibili.com/x/relation/stat?vmid=546195" ||
+		bili.ValuePath != "data.follower" || bili.Field != "bilibili_uid" || bili.Unit != "人" {
+		t.Fatalf("bilibili spec = %+v", bili)
+	}
+	gitee := giteeRepoPull("oschina/git-osc")
+	if gitee.APIURL != "https://gitee.com/api/v5/repos/oschina/git-osc" ||
+		gitee.ValuePath != "stargazers_count" || gitee.Field != "gitee_repo" {
+		t.Fatalf("gitee spec = %+v", gitee)
+	}
+	gitlab := gitlabRepoPull("gitlab-org/gitlab")
+	if gitlab.APIURL != "https://gitlab.com/api/v4/projects/gitlab-org%2Fgitlab" ||
+		gitlab.ValuePath != "star_count" || gitlab.Field != "gitlab_repo" {
+		t.Fatalf("gitlab spec = %+v", gitlab)
+	}
+
+	valid := []string{"vite", "@angular/core", "lodash.get", "react-dom"}
+	for _, name := range valid {
+		if !validPackageName(name) {
+			t.Fatalf("%q should be valid", name)
+		}
+	}
+	invalid := []string{"", "../etc", "a b", "x?y=1", "/leading", "trailing/", "a#b", "包名"}
+	for _, name := range invalid {
+		if validPackageName(name) {
+			t.Fatalf("%q should be invalid", name)
+		}
+	}
+
+	// UID 只允许数字：拼进 query 后不能夹带 & / ? 之类改变请求语义的字符。
+	if !validNumericID("546195") || validNumericID("12&key=1") || validNumericID("") || validNumericID("../x") {
+		t.Fatal("validNumericID 判断有误")
+	}
+	// Gitee 路径必须是 owner/repo 两段，防止 ../ 与三段以上注入。
+	for _, p := range []string{"oschina/git-osc", "a/b"} {
+		if !validSlashPath(p) {
+			t.Fatalf("%q should be valid", p)
+		}
+	}
+	for _, p := range []string{"", "a", "a/b/c", "../etc", "a/../b", "a/b?x=1", "a b/c"} {
+		if validSlashPath(p) {
+			t.Fatalf("%q should be invalid", p)
+		}
+	}
+}
+
+// 新场景必须读各自字段：别的场景字段里有残留值时不能误用。
+func TestScenarioPullFieldRouting(t *testing.T) {
+	db := newServices1DB(t)
+	owner := seedScenarioOwner(t, db, "pull-fields")
+	svc := NewScenarioService()
+
+	cases := []struct {
+		key    string
+		req    ScenarioApplyRequest
+		metric string
+	}{
+		{"rubygem_watch", ScenarioApplyRequest{ProductName: "gem", RubyGemsName: "rails", NPMPackage: "vite"}, "RubyGems 下载量"},
+		{"bilibili_fans_watch", ScenarioApplyRequest{ProductName: "bili", BilibiliUID: "546195", PyPIPackage: "fastapi"}, "B 站粉丝数"},
+		{"gitee_repo_watch", ScenarioApplyRequest{ProductName: "gitee", GiteeRepoPath: "oschina/git-osc"}, "Gitee Star 数"},
+		{"gitlab_repo_watch", ScenarioApplyRequest{ProductName: "gitlab", GitlabRepo: "gitlab-org/gitlab"}, "GitLab Star 数"},
+	}
+	for _, c := range cases {
+		result, err := svc.ApplyScenario(owner.ID, 0, c.key, c.req)
+		if err != nil {
+			t.Fatalf("%s: %v", c.key, err)
+		}
+		if len(result.MetricNames) != 1 || result.MetricNames[0] != c.metric {
+			t.Fatalf("%s metric = %v", c.key, result.MetricNames)
+		}
+		var metric models.Metric
+		if err := db.First(&metric, result.MetricIDs[0]).Error; err != nil {
+			t.Fatalf("load metric: %v", err)
+		}
+		var cfg map[string]interface{}
+		_ = json.Unmarshal([]byte(metric.Config), &cfg)
+		if cfg["mode"] != "pull" || cfg["apiUrl"] == "" {
+			t.Fatalf("%s config = %v", c.key, cfg)
+		}
+	}
+
+	// 各字段缺失或非法时必须在建产品之前拒绝。
+	bads := []struct {
+		key string
+		req ScenarioApplyRequest
+	}{
+		{"rubygem_watch", ScenarioApplyRequest{ProductName: "x", RubyGemsName: "../../etc/passwd"}},
+		{"bilibili_fans_watch", ScenarioApplyRequest{ProductName: "x", BilibiliUID: "12&x=1"}},
+		{"gitee_repo_watch", ScenarioApplyRequest{ProductName: "x", GiteeRepoPath: "../etc"}},
+		{"gitee_repo_watch", ScenarioApplyRequest{ProductName: "x", GiteeRepoPath: "a/b/c"}},
+		{"gitlab_repo_watch", ScenarioApplyRequest{ProductName: "x", GitlabRepo: "../etc/passwd"}},
+		{"gitlab_repo_watch", ScenarioApplyRequest{ProductName: "x", GitlabRepo: "a/b?x=1"}},
+		{"gitlab_repo_watch", ScenarioApplyRequest{ProductName: "x", GitlabRepo: "single-segment"}},
+		{"rubygem_watch", ScenarioApplyRequest{ProductName: "x"}},
+	}
+	for _, b := range bads {
+		if _, err := svc.ApplyScenario(owner.ID, 0, b.key, b.req); err == nil {
+			t.Fatalf("%s with %+v should fail", b.key, b.req)
+		}
+	}
+	var count int64
+	db.Model(&models.Product{}).Where("name = ?", "x").Count(&count)
+	if count != 0 {
+		t.Fatalf("failed scenarios must not leave products, got %d", count)
 	}
 }

@@ -20,14 +20,14 @@ type ApiToken struct {
 	ID          uint           `json:"id" gorm:"primaryKey"`
 	Token       string         `json:"token" gorm:"type:varchar(255);uniqueIndex;not null"`
 	Type        ApiTokenType   `json:"type" gorm:"type:varchar(50);not null"`
-	Name        string         `json:"name" gorm:"type:varchar(255);not null"`        // Token名称/描述
-	UserID      uint           `json:"user_id" gorm:"not null"`                       // 创建者ID
-	ProductID   *uint          `json:"product_id,omitempty" gorm:"default:null"`      // 产品ID（产品级别Token）
-	MetricID    *uint          `json:"metric_id,omitempty" gorm:"default:null"`       // 指标ID（指标级别Token）
-	Permissions string         `json:"permissions" gorm:"type:text"`                  // 权限配置（JSON格式）
-	ExpiresAt   *time.Time     `json:"expires_at,omitempty" gorm:"default:null"`      // 过期时间（可选）
-	LastUsedAt  *time.Time     `json:"last_used_at,omitempty" gorm:"default:null"`    // 最后使用时间
-	IsActive    bool           `json:"is_active" gorm:"default:true"`                 // 是否激活
+	Name        string         `json:"name" gorm:"type:varchar(255);not null"`     // Token名称/描述
+	UserID      uint           `json:"user_id" gorm:"not null"`                    // 创建者ID
+	ProductID   *uint          `json:"product_id,omitempty" gorm:"default:null"`   // 产品ID（产品级别Token）
+	MetricID    *uint          `json:"metric_id,omitempty" gorm:"default:null"`    // 指标ID（指标级别Token）
+	Permissions string         `json:"permissions" gorm:"type:text"`               // 权限配置（JSON格式）
+	ExpiresAt   *time.Time     `json:"expires_at,omitempty" gorm:"default:null"`   // 过期时间（可选）
+	LastUsedAt  *time.Time     `json:"last_used_at,omitempty" gorm:"default:null"` // 最后使用时间
+	IsActive    bool           `json:"is_active" gorm:"default:true"`              // 是否激活
 	CreatedAt   time.Time      `json:"created_at"`
 	UpdatedAt   time.Time      `json:"updated_at"`
 	DeletedAt   gorm.DeletedAt `json:"deleted_at" gorm:"index"`

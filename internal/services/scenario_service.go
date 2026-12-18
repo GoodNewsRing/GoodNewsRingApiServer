@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/config"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/pkg/github"
@@ -69,6 +72,13 @@ type ScenarioApplyRequest struct {
 	// 自定义指标场景使用
 	MetricName string `json:"metric_name"`
 	MetricUnit string `json:"metric_unit"`
+	// RubyGems 包下载量 / B 站粉丝 / Gitee 仓库场景使用（只需一个标识，接口地址由平台拼好）
+	NPMPackage    string `json:"npm_package"`
+	PyPIPackage   string `json:"pypi_package"`
+	RubyGemsName  string `json:"rubygem_name"`
+	BilibiliUID   string `json:"bilibili_uid"`
+	GiteeRepoPath string `json:"gitee_repo"`
+	GitlabRepo    string `json:"gitlab_repo"`
 	// HTTP 拉取场景使用
 	APIURL            string `json:"api_url"`
 	ResponseValuePath string `json:"response_value_path"`
@@ -121,6 +131,12 @@ func ScenarioKeys() []string {
 		"github_issue_sentry",
 		"custom_push_celebrate",
 		"http_pull_celebrate",
+		"npm_package_watch",
+		"pypi_package_watch",
+		"rubygem_watch",
+		"bilibili_fans_watch",
+		"gitee_repo_watch",
+		"gitlab_repo_watch",
 	}
 }
 
@@ -230,6 +246,114 @@ func (s *ScenarioService) ListScenarios() []ScenarioDefinition {
 			},
 			Highlights: []string{"只读接口即可接入", "平台主动拉取", "支持自定义鉴权头"},
 		},
+		{
+			Key:         "npm_package_watch",
+			Title:       "npm 包下载量看护",
+			Description: "填入 npm 包名，平台每 15 分钟调一次 npm 官方下载量接口，周下载量涨了就敲锣。适合开源库、插件、脚手架。",
+			Icon:        "download",
+			Fields: []ScenarioField{
+				{Key: "product_name", Label: "产品名称", Placeholder: "例如：vite 生态", Required: true, Type: "text"},
+				ScenarioField{Key: "npm_package", Label: "npm 包名", Placeholder: "例如：vite、@angular/core", Required: true, Type: "text"},
+				ScenarioField{Key: "description", Label: "产品描述（可选）", Placeholder: "一句话介绍", Type: "textarea"},
+			},
+			Steps: []string{
+				"创建产品与「npm 周下载量」拉取指标",
+				"接口固定为 api.npmjs.org/downloads/point/last-week/<包名>",
+				"每 15 分钟自动拉取一次（npm 下载量是滚动 7 天口径）",
+				"创建「任意增长」庆祝提醒（内置编钟）",
+			},
+			Highlights: []string{"只需填包名", "零鉴权", "周下载量口径"},
+		},
+		{
+			Key:         "pypi_package_watch",
+			Title:       "PyPI 包下载量看护",
+			Description: "填入 PyPI 包名，平台每 6 小时调一次 pypistats 接口，近一日下载量涨了就敲锣。适合 Python 库、CLI 工具。",
+			Icon:        "download",
+			Fields: []ScenarioField{
+				{Key: "product_name", Label: "产品名称", Placeholder: "例如：FastAPI 生态", Required: true, Type: "text"},
+				ScenarioField{Key: "pypi_package", Label: "PyPI 包名", Placeholder: "例如：fastapi、requests", Required: true, Type: "text"},
+				ScenarioField{Key: "description", Label: "产品描述（可选）", Placeholder: "一句话介绍", Type: "textarea"},
+			},
+			Steps: []string{
+				"创建产品与「PyPI 日下载量」拉取指标",
+				"接口固定为 pypistats.org/api/packages/<包名>/recent",
+				"每 6 小时自动拉取一次（依赖 PyPI 统计延迟）",
+				"创建「任意增长」庆祝提醒（内置编钟）",
+			},
+			Highlights: []string{"只需填包名", "零鉴权", "先验证接口可达"},
+		},
+		{
+			Key:         "rubygem_watch",
+			Title:       "RubyGems 包下载量看护",
+			Description: "填入 RubyGems 包名，平台每 30 分钟调一次 rubygems.org 官方接口，总下载量涨了就敲锣。适合 Ruby gem、Rails 插件。",
+			Icon:        "download",
+			Fields: []ScenarioField{
+				{Key: "product_name", Label: "产品名称", Placeholder: "例如：Rails 生态", Required: true, Type: "text"},
+				ScenarioField{Key: "rubygem_name", Label: "RubyGems 包名", Placeholder: "例如：rails、rspec", Required: true, Type: "text"},
+				ScenarioField{Key: "description", Label: "产品描述（可选）", Placeholder: "一句话介绍", Type: "textarea"},
+			},
+			Steps: []string{
+				"创建产品与「RubyGems 总下载量」拉取指标",
+				"接口固定为 rubygems.org/api/v1/gems/<包名>.json",
+				"每 30 分钟自动拉取一次",
+				"创建「任意增长」庆祝提醒（内置编钟）",
+			},
+			Highlights: []string{"只需填包名", "零鉴权", "官方累计下载量"},
+		},
+		{
+			Key:         "bilibili_fans_watch",
+			Title:       "B 站粉丝数看护",
+			Description: "填入 B 站 UP 主 UID，平台每 30 分钟拉一次关注数接口，粉丝涨了就敲锣。适合内容创作者、直播主播。",
+			Icon:        "bell",
+			Fields: []ScenarioField{
+				{Key: "product_name", Label: "产品名称", Placeholder: "例如：我的 B 站账号", Required: true, Type: "text"},
+				ScenarioField{Key: "bilibili_uid", Label: "B 站 UID（数字）", Placeholder: "例如：546195", Required: true, Type: "text"},
+				ScenarioField{Key: "description", Label: "产品描述（可选）", Placeholder: "一句话介绍", Type: "textarea"},
+			},
+			Steps: []string{
+				"创建产品与「B 站粉丝数」拉取指标",
+				"接口固定为 api.bilibili.com/x/relation/stat，取 data.follower",
+				"每 30 分钟自动拉取一次",
+				"创建「任意增长」庆祝提醒（内置锣声）",
+			},
+			Highlights: []string{"只需填 UID", "零鉴权", "粉丝涨了先知道"},
+		},
+		{
+			Key:         "gitee_repo_watch",
+			Title:       "Gitee 仓库看护",
+			Description: "填入 Gitee 仓库路径（owner/repo），平台每 30 分钟拉一次 Gitee 开放 API，Star 涨了就敲锣。适合国内镜像、开源项目。",
+			Icon:        "star",
+			Fields: []ScenarioField{
+				{Key: "product_name", Label: "产品名称", Placeholder: "例如：Gitee 镜像仓库", Required: true, Type: "text"},
+				ScenarioField{Key: "gitee_repo", Label: "Gitee 仓库路径", Placeholder: "例如：oschina/git-osc", Required: true, Type: "text"},
+				ScenarioField{Key: "description", Label: "产品描述（可选）", Placeholder: "一句话介绍", Type: "textarea"},
+			},
+			Steps: []string{
+				"创建产品与「Gitee Star 数」拉取指标",
+				"接口固定为 gitee.com/api/v5/repos/<owner/repo>，取 stargazers_count",
+				"每 30 分钟自动拉取一次",
+				"创建「任意增长」庆祝提醒（内置锣声）",
+			},
+			Highlights: []string{"无需 GitHub token", "国内直连稳定", "Star 曲线"},
+		},
+		{
+			Key:         "gitlab_repo_watch",
+			Title:       "GitLab 仓库看护",
+			Description: "填入 GitLab 项目路径（namespace/project，支持多层 namespace），平台每 30 分钟拉一次 GitLab 开放 API，Star 涨了就敲锣。适合自建/托管在 GitLab 的项目。",
+			Icon:        "star",
+			Fields: []ScenarioField{
+				{Key: "product_name", Label: "产品名称", Placeholder: "例如：GitLab 开源项目", Required: true, Type: "text"},
+				ScenarioField{Key: "gitlab_repo", Label: "GitLab 项目路径", Placeholder: "例如：gitlab-org/gitlab", Required: true, Type: "text"},
+				ScenarioField{Key: "description", Label: "产品描述（可选）", Placeholder: "一句话介绍", Type: "textarea"},
+			},
+			Steps: []string{
+				"创建产品与「GitLab Star 数」拉取指标",
+				"接口固定为 gitlab.com/api/v4/projects/<namespace%2Fproject>，取 star_count",
+				"每 30 分钟自动拉取一次",
+				"创建「任意增长」庆祝提醒（内置锣声）",
+			},
+			Highlights: []string{"支持多层 namespace", "无需 GitLab token", "Star 曲线"},
+		},
 	}
 }
 
@@ -267,6 +391,18 @@ func (s *ScenarioService) ApplyScenario(userID, tenantID uint, key string, req S
 		return s.applyCustomPushScenario(userID, tenantID, req)
 	case "http_pull_celebrate":
 		return s.applyHTTPPullScenario(userID, tenantID, req)
+	case "npm_package_watch":
+		return s.applyPackagePullScenario(userID, tenantID, req, npmPackagePull(req.NPMPackage))
+	case "pypi_package_watch":
+		return s.applyPackagePullScenario(userID, tenantID, req, pypiPackagePull(req.PyPIPackage))
+	case "rubygem_watch":
+		return s.applyPackagePullScenario(userID, tenantID, req, rubygemPull(req.RubyGemsName))
+	case "bilibili_fans_watch":
+		return s.applyPackagePullScenario(userID, tenantID, req, bilibiliFansPull(req.BilibiliUID))
+	case "gitee_repo_watch":
+		return s.applyPackagePullScenario(userID, tenantID, req, giteeRepoPull(req.GiteeRepoPath))
+	case "gitlab_repo_watch":
+		return s.applyPackagePullScenario(userID, tenantID, req, gitlabRepoPull(req.GitlabRepo))
 	default:
 		return nil, fmt.Errorf("未知的场景: %s", key)
 	}
@@ -372,6 +508,36 @@ func (s *ScenarioService) createScenarioProduct(userID, tenantID uint, req Scena
 	return product, nil
 }
 
+// applyScenarioProductFields 把场景表单里的仓库 / 描述 / 主页合并进已有产品。
+// 空值不覆盖：用户在场景里没填的字段表示「保留原样」，而不是「清空」。
+func (s *ScenarioService) applyScenarioProductFields(product *models.Product, req ScenarioApplyRequest, repoURL string) error {
+	name := product.Name
+	if strings.TrimSpace(req.ProductName) != "" {
+		name = strings.TrimSpace(req.ProductName)
+	}
+	description := product.Description
+	if strings.TrimSpace(req.Description) != "" {
+		description = strings.TrimSpace(req.Description)
+	}
+	homepage := product.HomepageURL
+	if strings.TrimSpace(req.HomepageURL) != "" {
+		homepage = strings.TrimSpace(req.HomepageURL)
+	}
+	repo := product.GithubRepo
+	if strings.TrimSpace(repoURL) != "" {
+		repo = repoURL
+	}
+	if name == product.Name && description == product.Description &&
+		homepage == product.HomepageURL && repo == product.GithubRepo {
+		return nil
+	}
+	if err := s.productService.UpdateProduct(product.ID, name, description, repo, homepage); err != nil {
+		return fmt.Errorf("更新产品信息失败: %v", err)
+	}
+	product.Name, product.Description, product.HomepageURL, product.GithubRepo = name, description, homepage, repo
+	return nil
+}
+
 // normalizeGitHubRepo 校验并归一化仓库地址。
 // pkg/github.ParseRepoURL 支持 https / git@ / owner/repo 三种写法，
 // 但要求带协议时必须是 https，所以这里先补上 github.com/ 前缀再交给它解析。
@@ -457,6 +623,14 @@ func (s *ScenarioService) createGitHubMetricSet(product *models.Product, repoURL
 
 // createAlert 创建一条提醒配置（复用同一套校验）。
 func (s *ScenarioService) createAlert(metricID uint, name, alertType, audioFile, audioType, speechText, voiceType string, condition models.TriggerCondition, cooldown int) (*models.MetricAlert, error) {
+	// 场景可以反复应用到同一产品（产品详情页的「一键接入」每次都走这条路径）。
+	// 同名提醒已经存在时直接复用，而不是再插一条：重复的「星标语音播报」会让
+	// 大屏对同一次增长连续播报两遍，用户也很难在提醒列表里分辨哪条是多余的。
+	var existing models.MetricAlert
+	if err := database.DB.Where("metric_id = ? AND name = ?", metricID, name).First(&existing).Error; err == nil {
+		return &existing, nil
+	}
+
 	conditionJSON, _ := json.Marshal(condition)
 	alert := &models.MetricAlert{
 		MetricID:         metricID,
@@ -493,12 +667,12 @@ func (s *ScenarioService) applyGitHubScenario(userID, tenantID uint, key string,
 	if err != nil {
 		return nil, err
 	}
-	// 复用已有产品时，也要把仓库写回去（用户可能只是先在场景里指定仓库）。
-	if !created && strings.TrimSpace(req.GithubRepo) != "" && product.GithubRepo != repoURL {
-		if err := s.productService.UpdateProduct(product.ID, product.Name, product.Description, repoURL, product.HomepageURL); err != nil {
-			return nil, fmt.Errorf("更新产品仓库失败: %v", err)
+	// 复用已有产品时把场景里填的仓库/描述/主页写回去。此前只比对仓库，
+	// 用户在「一键接入」里填的描述被静默丢掉，产品页仍是空的。
+	if !created {
+		if err := s.applyScenarioProductFields(product, req, repoURL); err != nil {
+			return nil, err
 		}
-		product.GithubRepo = repoURL
 	}
 
 	result := &ScenarioResult{ProductID: product.ID, ProductName: product.Name}
@@ -552,8 +726,11 @@ func (s *ScenarioService) applyGitHubScenario(userID, tenantID uint, key string,
 			}
 		case "github_issue":
 			if launchWatch {
+				// 发布日要盯的是「Issue 涨了」：名字、场景文案（Issue 增长时提醒团队、
+				// 阈值提醒 Issue +1）都指向增长，此前条件却写成 decrease，实际只在
+				// Issue 被关闭时响，与整套文案相反。用 any（任意正向变化）。
 				alert, err := s.createAlert(m.ID, "Issue 增长提醒", "toast", "", "", "GitHub 新增了 Issue", "zh-CN-XiaoxiaoNeural",
-					models.TriggerCondition{Type: models.TriggerConditionTypeDecrease}, 30)
+					models.TriggerCondition{Type: models.TriggerConditionTypeAny, Description: "Issue 每增 1 个提醒"}, 30)
 				if err == nil {
 					alerts = append(alerts, alert)
 				}
@@ -627,7 +804,7 @@ func (s *ScenarioService) applyGitHubScenario(userID, tenantID uint, key string,
 		}
 	}
 
-	result.WebhookURL = "/api/webhooks/github/" + product.WebhookToken
+	result.WebhookURL = s.publicPath("/api/webhooks/github/" + product.WebhookToken)
 	result.DashboardURL = fmt.Sprintf("/products/%d/dashboard", product.ID)
 	return result, nil
 }
@@ -637,10 +814,24 @@ func (s *ScenarioService) applyCustomPushScenario(userID, tenantID uint, req Sce
 	if req.MetricName == "" {
 		return nil, errors.New("指标名称不能为空")
 	}
-	product, _, err := s.resolveScenarioProduct(userID, tenantID, req)
+	product, created, err := s.resolveScenarioProduct(userID, tenantID, req)
 	if err != nil {
 		return nil, err
 	}
+	if !created {
+		if err := s.applyScenarioProductFields(product, req, ""); err != nil {
+			return nil, err
+		}
+	}
+
+	// 同一产品下同名同类型的 Push 指标已存在时复用：场景会反复被点，
+	// 每点一次就多一个同名的上报地址（各自有独立 token），用户分不清该接哪个。
+	var existing models.Metric
+	if err := database.DB.Where("product_id = ? AND type = ? AND name = ?", product.ID, "http_api", req.MetricName).
+		First(&existing).Error; err == nil {
+		return s.pushScenarioResult(product, &existing)
+	}
+
 	result := &ScenarioResult{ProductID: product.ID, ProductName: product.Name}
 
 	metricConfig, _ := json.Marshal(map[string]string{
@@ -672,7 +863,7 @@ func (s *ScenarioService) applyCustomPushScenario(userID, tenantID uint, req Sce
 	var metricCfg map[string]interface{}
 	if err := json.Unmarshal([]byte(metric.Config), &metricCfg); err == nil {
 		if token, ok := metricCfg["webhookToken"].(string); ok {
-			result.WebhookURL = "/api/webhooks/metrics/" + token
+			result.WebhookURL = s.publicPath("/api/webhooks/metrics/" + token)
 		}
 		if token, ok := metricCfg["authToken"].(string); ok {
 			result.AuthToken = token
@@ -686,6 +877,34 @@ func (s *ScenarioService) applyCustomPushScenario(userID, tenantID uint, req Sce
 		result.AlertNames = append(result.AlertNames, alert.Name)
 	}
 
+	result.DashboardURL = fmt.Sprintf("/products/%d/dashboard", product.ID)
+	return result, nil
+}
+
+// pushScenarioResult 复用已有 Push 指标时把结果整理成与新建一致的结构：
+// 凭据从指标 Config 里取，提醒沿用该指标已有的（没有就补一条增长庆祝）。
+func (s *ScenarioService) pushScenarioResult(product *models.Product, metric *models.Metric) (*ScenarioResult, error) {
+	result := &ScenarioResult{
+		ProductID:   product.ID,
+		ProductName: product.Name,
+		MetricIDs:   []uint{metric.ID},
+		MetricNames: []string{metric.Name},
+	}
+	var metricCfg map[string]interface{}
+	if err := json.Unmarshal([]byte(metric.Config), &metricCfg); err == nil {
+		if token, ok := metricCfg["webhookToken"].(string); ok {
+			result.WebhookURL = s.publicPath("/api/webhooks/metrics/" + token)
+		}
+		if token, ok := metricCfg["authToken"].(string); ok {
+			result.AuthToken = token
+		}
+	}
+	alert, err := s.createAlert(metric.ID, "增长庆祝", "audio", "builtin:gong", "builtin", "", "zh-CN-XiaoxiaoNeural",
+		models.TriggerCondition{Type: models.TriggerConditionTypeAny}, 0)
+	if err == nil {
+		result.AlertIDs = append(result.AlertIDs, alert.ID)
+		result.AlertNames = append(result.AlertNames, alert.Name)
+	}
 	result.DashboardURL = fmt.Sprintf("/products/%d/dashboard", product.ID)
 	return result, nil
 }
@@ -711,25 +930,52 @@ func (s *ScenarioService) applyHTTPPullScenario(userID, tenantID uint, req Scena
 	}
 	interval := normalizePullInterval(req.PullInterval)
 
-	product, _, err := s.resolveScenarioProduct(userID, tenantID, req)
+	product, created, err := s.resolveScenarioProduct(userID, tenantID, req)
 	if err != nil {
 		return nil, err
 	}
-	result := &ScenarioResult{ProductID: product.ID, ProductName: product.Name}
-
-	cfg := map[string]interface{}{
-		"mode":              "pull",
-		"apiUrl":            apiURL,
-		"responseValuePath": valuePath,
-		"pullInterval":      interval,
-	}
-	if header := strings.TrimSpace(req.AuthHeader); header != "" {
-		// 形如 "Authorization: Bearer xxx"：只取第一个冒号前的头名，避免把整串当头名。
-		name, value, ok := strings.Cut(header, ":")
-		if ok && strings.TrimSpace(name) != "" {
-			cfg["headers"] = map[string]string{strings.TrimSpace(name): strings.TrimSpace(value)}
+	if !created {
+		if err := s.applyScenarioProductFields(product, req, ""); err != nil {
+			return nil, err
 		}
 	}
+
+	// 同一产品下同名同类型的拉取指标已存在时复用并刷新拉取配置，
+	// 避免重复点场景生成多个名称相同、各自拉了不同地址的指标。
+	var existing models.Metric
+	if err := database.DB.Where("product_id = ? AND type = ? AND name = ?", product.ID, "http_api", req.MetricName).
+		First(&existing).Error; err == nil {
+		var existingCfg map[string]interface{}
+		_ = json.Unmarshal([]byte(existing.Config), &existingCfg)
+		if existingCfg == nil {
+			existingCfg = map[string]interface{}{}
+		}
+		for k, v := range cfgFromRequest(apiURL, valuePath, interval, req.AuthHeader) {
+			existingCfg[k] = v
+		}
+		patch, _ := json.Marshal(existingCfg)
+		existing.Config = string(patch)
+		if err := database.DB.Model(&models.Metric{}).Where("id = ?", existing.ID).Update("config", existing.Config).Error; err != nil {
+			return nil, fmt.Errorf("更新拉取配置失败: %v", err)
+		}
+		result := &ScenarioResult{
+			ProductID:   product.ID,
+			ProductName: product.Name,
+			MetricIDs:   []uint{existing.ID},
+			MetricNames: []string{existing.Name},
+		}
+		alert, err := s.createAlert(existing.ID, "增长庆祝", "audio", "builtin:chime", "builtin", "", "zh-CN-XiaoxiaoNeural",
+			models.TriggerCondition{Type: models.TriggerConditionTypeAny}, 0)
+		if err == nil {
+			result.AlertIDs = append(result.AlertIDs, alert.ID)
+			result.AlertNames = append(result.AlertNames, alert.Name)
+		}
+		result.DashboardURL = fmt.Sprintf("/products/%d/dashboard", product.ID)
+		return result, nil
+	}
+	result := &ScenarioResult{ProductID: product.ID, ProductName: product.Name}
+
+	cfg := cfgFromRequest(apiURL, valuePath, interval, req.AuthHeader)
 	metricConfig, _ := json.Marshal(cfg)
 	metric := &models.Metric{
 		ProductID:   product.ID,
@@ -771,6 +1017,24 @@ func normalizePullInterval(raw string) string {
 		return "5min"
 	}
 	return raw
+}
+
+// cfgFromRequest 组装 mode=pull 的指标配置。鉴权头按 "Name: value" 拆分：
+// 只取第一个冒号前的头名，避免把整串当头名。
+func cfgFromRequest(apiURL, valuePath, interval, authHeader string) map[string]interface{} {
+	cfg := map[string]interface{}{
+		"mode":              "pull",
+		"apiUrl":            apiURL,
+		"responseValuePath": valuePath,
+		"pullInterval":      interval,
+	}
+	if header := strings.TrimSpace(authHeader); header != "" {
+		name, value, ok := strings.Cut(header, ":")
+		if ok && strings.TrimSpace(name) != "" {
+			cfg["headers"] = map[string]string{strings.TrimSpace(name): strings.TrimSpace(value)}
+		}
+	}
+	return cfg
 }
 
 // parseCooldownMinutes 解析「分钟」输入；非法或负数时回落到 fallback。
@@ -817,4 +1081,316 @@ func findMetricByType(metrics []models.Metric, metricType string) *models.Metric
 		}
 	}
 	return nil
+}
+
+// publicPath 把后端相对路径折成用户能直接调用的绝对地址。
+//
+// 场景结果卡与前端各处会拼「当前页面 origin + 相对路径」，但前端域名
+// （gnr.myaigchub.cn）并不承诺代理 /api/webhooks/*——生产上只有 /api/audio-files/ 被代理，
+// 手机上把示例 cURL 拿去跑会 405。后端显式配置了 PUBLIC_BASE_URL 时直接给出
+// 后端自己的对外地址；未配置时保持相对路径（本地开发由前端代理或直连处理）。
+func (s *ScenarioService) publicPath(path string) string {
+	if config.AppConfig == nil {
+		return path
+	}
+	base := strings.TrimRight(strings.TrimSpace(config.AppConfig.PublicBaseURL), "/")
+	if base == "" {
+		return path
+	}
+	return base + path
+}
+
+// packagePullSpec 是「填一个标识 → 拼出拉取地址」这类场景的共用配置。
+// npm / PyPI / RubyGems 填包名，B 站填 UID，Gitee 填 owner/repo，形态不同但
+// 编排步骤完全一致（校验 → 建产品 → 建 mode=pull 指标 → 建庆祝提醒）。
+type packagePullSpec struct {
+	// metricTemplate 标识场景种类，同时用来决定读哪个请求字段。
+	metricTemplate string
+	// Field 是请求里承载标识的 JSON 字段名（npm_package / bilibili_uid …）。
+	Field       string
+	Label       string
+	MetricName  string
+	Unit        string
+	APIURL      string
+	ValuePath   string
+	Interval    string
+	Description string
+	// validate 校验标识；不合法时直接拒绝，不建产品。
+	validate func(string) bool
+	// example 用于构建失败时的提示。
+	example string
+}
+
+const (
+	npmMetricTemplate      = "npm"
+	pypiMetricTemplate     = "pypi"
+	rubygemMetricTemplate  = "rubygem"
+	bilibiliMetricTemplate = "bilibili"
+	giteeMetricTemplate    = "gitee"
+	gitlabMetricTemplate   = "gitlab"
+)
+
+func npmPackagePull(pkg string) packagePullSpec {
+	pkg = strings.TrimSpace(pkg)
+	return packagePullSpec{
+		metricTemplate: npmMetricTemplate,
+		Field:          "npm_package",
+		Label:          "包名",
+		MetricName:     "npm 周下载量",
+		Unit:           "次",
+		APIURL:         "https://api.npmjs.org/downloads/point/last-week/" + pkg,
+		ValuePath:      "downloads",
+		Interval:       "15min",
+		Description:    "npm 官方接口的周下载量（滚动 7 天）",
+		validate:       validPackageName,
+		example:        "vite",
+	}
+}
+
+// pypiPackagePull 生成 PyPI 近一日下载量的拉取配置。
+// pypistats 返回 {"data":{"last_day":...}}，节奏取 6 小时：PyPI 统计本身有延迟，
+// 每 5 分钟拉一次只会看到同一份快照。
+func pypiPackagePull(pkg string) packagePullSpec {
+	pkg = strings.TrimSpace(pkg)
+	return packagePullSpec{
+		metricTemplate: pypiMetricTemplate,
+		Field:          "pypi_package",
+		Label:          "包名",
+		MetricName:     "PyPI 日下载量",
+		Unit:           "次",
+		APIURL:         "https://pypistats.org/api/packages/" + pkg + "/recent",
+		ValuePath:      "data.last_day",
+		Interval:       "6hour",
+		Description:    "pypistats 的近一日下载量",
+		validate:       validPackageName,
+		example:        "fastapi",
+	}
+}
+
+// rubygemPull 生成 RubyGems 累计下载量拉取配置。
+// rubygems.org/api/v1/gems/<gem>.json 返回 {"downloads": N}（累计口径，单调不减），
+// 无需鉴权；包名规则与 npm 类似（允许连字符与点）。
+func rubygemPull(gem string) packagePullSpec {
+	gem = strings.TrimSpace(gem)
+	return packagePullSpec{
+		metricTemplate: rubygemMetricTemplate,
+		Field:          "rubygem_name",
+		Label:          "包名",
+		MetricName:     "RubyGems 下载量",
+		Unit:           "次",
+		APIURL:         "https://rubygems.org/api/v1/gems/" + gem + ".json",
+		ValuePath:      "downloads",
+		Interval:       "30min",
+		Description:    "RubyGems 官方累计下载量",
+		validate:       validPackageName,
+		example:        "rails",
+	}
+}
+
+// bilibiliFansPull 生成 B 站粉丝数拉取配置。
+// api.bilibili.com/x/relation/stat 返回 {"code":0,"data":{"follower":N,...}}。
+// UID 只允许数字，避免拼出指向别的接口的路径 / query。
+func bilibiliFansPull(uid string) packagePullSpec {
+	uid = strings.TrimSpace(uid)
+	return packagePullSpec{
+		metricTemplate: bilibiliMetricTemplate,
+		Field:          "bilibili_uid",
+		Label:          "UID",
+		MetricName:     "B 站粉丝数",
+		Unit:           "人",
+		APIURL:         "https://api.bilibili.com/x/relation/stat?vmid=" + uid,
+		ValuePath:      "data.follower",
+		Interval:       "30min",
+		Description:    "B 站开放接口的粉丝数",
+		validate:       validNumericID,
+		example:        "546195",
+	}
+}
+
+// giteeRepoPull 生成 Gitee 仓库 Star 数拉取配置。
+// gitee.com/api/v5/repos/<owner>/<repo> 返回 {"stargazers_count":N,...}，
+// 只需填 owner/repo，无需 token。路径按两段分别校验，防止 ../ 之类的注入。
+func giteeRepoPull(path string) packagePullSpec {
+	path = strings.TrimSpace(path)
+	return packagePullSpec{
+		metricTemplate: giteeMetricTemplate,
+		Field:          "gitee_repo",
+		Label:          "仓库路径",
+		MetricName:     "Gitee Star 数",
+		Unit:           "个",
+		APIURL:         "https://gitee.com/api/v5/repos/" + path,
+		ValuePath:      "stargazers_count",
+		Interval:       "30min",
+		Description:    "Gitee 开放 API 的 Star 数",
+		validate:       validSlashPath,
+		example:        "oschina/git-osc",
+	}
+}
+
+// validNumericID 只接受纯数字标识（UID、appid 之类）。
+var numericIDPattern = regexp.MustCompile(`^[0-9]{1,20}$`)
+
+func validNumericID(s string) bool { return numericIDPattern.MatchString(s) }
+
+// validSlashPath 接受 owner/repo 两段，每段与包名同规则（不含斜杠、点号开头限制）。
+var slashPathPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-._]{0,99}/[a-zA-Z0-9][a-zA-Z0-9-._]{0,99}$`)
+
+func validSlashPath(s string) bool { return slashPathPattern.MatchString(s) }
+
+// gitlabPathPattern 允许 1..4 层 namespace（aaa/bbb/ccc/project），
+// 每段与仓库名同规则；不允许空段、点号开头、query 与协议前缀。
+var gitlabPathPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-._]{0,99}(/[a-zA-Z0-9][a-zA-Z0-9-._]{0,99}){1,4}$`)
+
+func validGitlabPath(s string) bool { return gitlabPathPattern.MatchString(s) }
+
+// gitlabRepoPull 生成 GitLab 仓库 Star 数拉取配置。
+// GitLab 的项目接口要求把 namespace/project 整体做 URL 编码（%2F），
+// 因此这里先把校验通过的路径转义再拼接，而不是原样拼进路径。
+func gitlabRepoPull(path string) packagePullSpec {
+	path = strings.TrimSpace(path)
+	return packagePullSpec{
+		metricTemplate: gitlabMetricTemplate,
+		Field:          "gitlab_repo",
+		Label:          "项目路径",
+		MetricName:     "GitLab Star 数",
+		Unit:           "个",
+		APIURL:         "https://gitlab.com/api/v4/projects/" + url.PathEscape(path),
+		ValuePath:      "star_count",
+		Interval:       "30min",
+		Description:    "GitLab 开放 API 的 Star 数",
+		validate:       validGitlabPath,
+		example:        "gitlab-org/gitlab",
+	}
+}
+
+// applyPackagePullScenario 是「填一个标识 → 拼出拉取地址」场景的共用编排：
+// 校验标识 → 复用或新建产品 → 建 mode=pull 指标 → 建庆祝提醒。
+// 落库动作全部走 CreateMetric，SSRF 校验与定时拉取复用 HTTP Pull 那条链路。
+func (s *ScenarioService) applyPackagePullScenario(userID, tenantID uint, req ScenarioApplyRequest, spec packagePullSpec) (*ScenarioResult, error) {
+	// 各场景只读自己的字段（npm_package / pypi_package / rubygem_name / bilibili_uid /
+	// gitee_repo），另一字段的残留值不会覆盖本场景输入。
+	name := strings.TrimSpace(scenarioFieldValue(req, spec.Field))
+	if name == "" {
+		return nil, errors.New(spec.Label + "不能为空")
+	}
+	if spec.validate != nil && !spec.validate(name) {
+		return nil, fmt.Errorf("%s格式不正确，例如：%s", spec.Label, spec.example)
+	}
+	// 标识指向的资源是否存在不在这里校验：真实网络请求会让单元测试与离线部署都不稳定，
+	// 而「标识写错」在第一次拉取时就会以 scheduled_task_logs 的错误显现。
+	// 这里只保证表达式安全（不会拼出指向别的接口的地址）。
+
+	product, created, err := s.resolveScenarioProduct(userID, tenantID, req)
+	if err != nil {
+		return nil, err
+	}
+	if !created {
+		if err := s.applyScenarioProductFields(product, req, ""); err != nil {
+			return nil, err
+		}
+	}
+
+	metricName := req.MetricName
+	if strings.TrimSpace(metricName) == "" {
+		metricName = spec.MetricName
+	}
+	cfg := cfgFromRequest(spec.APIURL, spec.ValuePath, spec.Interval, "")
+
+	// 同一产品下同名拉取指标已存在时只刷新配置，避免重复点场景生成多个同名指标。
+	var existing models.Metric
+	if err := database.DB.Where("product_id = ? AND type = ? AND name = ?", product.ID, "http_api", metricName).
+		First(&existing).Error; err == nil {
+		var existingCfg map[string]interface{}
+		_ = json.Unmarshal([]byte(existing.Config), &existingCfg)
+		if existingCfg == nil {
+			existingCfg = map[string]interface{}{}
+		}
+		for k, v := range cfg {
+			existingCfg[k] = v
+		}
+		patch, _ := json.Marshal(existingCfg)
+		if err := database.DB.Model(&models.Metric{}).Where("id = ?", existing.ID).Update("config", string(patch)).Error; err != nil {
+			return nil, fmt.Errorf("更新拉取配置失败: %v", err)
+		}
+		result := &ScenarioResult{
+			ProductID:   product.ID,
+			ProductName: product.Name,
+			MetricIDs:   []uint{existing.ID},
+			MetricNames: []string{existing.Name},
+			Warnings:    []string{fmt.Sprintf("指标已存在，已刷新拉取配置：%s", spec.APIURL)},
+		}
+		alert, err := s.createAlert(existing.ID, "增长庆祝", "audio", "builtin:chime", "builtin", "", "zh-CN-XiaoxiaoNeural",
+			models.TriggerCondition{Type: models.TriggerConditionTypeAny}, 0)
+		if err == nil {
+			result.AlertIDs = append(result.AlertIDs, alert.ID)
+			result.AlertNames = append(result.AlertNames, alert.Name)
+		}
+		result.DashboardURL = fmt.Sprintf("/products/%d/dashboard", product.ID)
+		return result, nil
+	}
+
+	metricConfig, _ := json.Marshal(cfg)
+	unit := spec.Unit
+	if strings.TrimSpace(unit) == "" {
+		unit = "次"
+	}
+	metric := &models.Metric{
+		ProductID:   product.ID,
+		Name:        metricName,
+		Type:        "http_api",
+		Unit:        unit,
+		Description: spec.Description,
+		Enabled:     true,
+		Config:      string(metricConfig),
+	}
+	if err := s.metricService.CreateMetric(metric); err != nil {
+		result := &ScenarioResult{ProductID: product.ID, ProductName: product.Name}
+		result.Warnings = append(result.Warnings, "创建指标失败: "+err.Error())
+		return result, nil
+	}
+
+	result := &ScenarioResult{
+		ProductID:   product.ID,
+		ProductName: product.Name,
+		MetricIDs:   []uint{metric.ID},
+		MetricNames: []string{metric.Name},
+	}
+	alert, err := s.createAlert(metric.ID, "增长庆祝", "audio", "builtin:chime", "builtin", "", "zh-CN-XiaoxiaoNeural",
+		models.TriggerCondition{Type: models.TriggerConditionTypeAny}, 0)
+	if err == nil {
+		result.AlertIDs = append(result.AlertIDs, alert.ID)
+		result.AlertNames = append(result.AlertNames, alert.Name)
+	}
+	result.DashboardURL = fmt.Sprintf("/products/%d/dashboard", product.ID)
+	return result, nil
+}
+
+// validPackageName 校验 npm / PyPI 包名，拒绝会改变 URL 结构的字符。
+// 包名会直接拼进拉取地址，出现 /../ 或 query 片段会指向别的接口。
+var packageNamePattern = regexp.MustCompile(`^(@[a-zA-Z0-9-._-]+/)?[a-zA-Z0-9][a-zA-Z0-9-._-]{0,127}$`)
+
+func validPackageName(name string) bool {
+	return packageNamePattern.MatchString(name)
+}
+
+// scenarioFieldValue 按字段名从场景请求里取标识类输入。
+// 用一个显式的映射而不是反射：字段就这几个，写死之后哪条场景读哪个字段一目了然，
+// 也不会因为以后新增字段忘了同步而悄悄读到空值。
+func scenarioFieldValue(req ScenarioApplyRequest, field string) string {
+	switch field {
+	case "npm_package":
+		return req.NPMPackage
+	case "pypi_package":
+		return req.PyPIPackage
+	case "rubygem_name":
+		return req.RubyGemsName
+	case "bilibili_uid":
+		return req.BilibiliUID
+	case "gitee_repo":
+		return req.GiteeRepoPath
+	case "gitlab_repo":
+		return req.GitlabRepo
+	default:
+		return ""
+	}
 }

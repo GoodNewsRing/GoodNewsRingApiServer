@@ -69,6 +69,11 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 	workbenchHandler := NewWorkbenchHandler()
 	aiConvHandler := NewAIConversationHandler()
 
+	// AI 配额实例必须挂在 SetupRoutes 之外的生命周期上：每条路由闭包共享同一个
+	// 计数器，每次新建 engine（测试、重建路由）都各有一份，互不干扰。
+	aiPlanLimiter := middleware.NewAIRateLimiter(middleware.DefaultAIPlanRateLimit)
+	aiExecuteLimiter := middleware.NewAIRateLimiter(middleware.DefaultAIExecuteRateLimit)
+
 	{
 		// GitHub OAuth（登录入口先生成 state，回调时比对）
 		api.GET("/auth/github/login", userHandler.GitHubLogin)
@@ -231,8 +236,12 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		authenticated.GET("/workbench/overview", workbenchHandler.GetOverview)
 
 		// AI 对话助手（两阶段：规划 → 授权执行；仅交互式登录用户）
-		authenticated.POST("/ai/plan", aiHandler.Plan)
-		authenticated.POST("/ai/execute", aiHandler.Execute)
+		//
+		// 独立配额：plan 每次都会调用大模型（按 token 计费），不能像普通接口一样
+		// 裸奔；execute 不调模型但会真实写配置，配额放宽。按 user_id 计数，
+		// 避免同办公室/家庭网络下所有人被当成一个人。
+		authenticated.POST("/ai/plan", middleware.AIQuotaMiddleware(aiPlanLimiter), aiHandler.Plan)
+		authenticated.POST("/ai/execute", middleware.AIQuotaMiddleware(aiExecuteLimiter), aiHandler.Execute)
 
 		// AI 对话的云端持久化与长期记忆（只认 JWT 会话）
 		authenticated.GET("/ai/conversations", aiConvHandler.List)
@@ -296,6 +305,7 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		admin.GET("/ai/setting", aiHandler.AdminGetSetting)
 		admin.PUT("/ai/setting", aiHandler.AdminUpdateSetting)
 		admin.POST("/ai/setting/test", aiHandler.AdminTestSetting)
+		admin.GET("/ai/usage", aiHandler.AdminGetUsage)
 
 		// 租户管理
 		admin.GET("/tenants", tenantHandler.ListTenants)

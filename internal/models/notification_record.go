@@ -12,23 +12,29 @@ const (
 	NotificationStatusSuccess  = "success"  // 发送成功
 	NotificationStatusFailed   = "failed"   // 发送失败（已达最大重试次数）
 	NotificationStatusRetrying = "retrying" // 重试中
+	// NotificationStatusProcessing 是 worker 已领取、正在发送的瞬时状态。
+	// 用独立状态而不是只推后 next_retry_at：并发 worker 依赖「状态变更」
+	// 抢占，同一记录只有一个能把 retrying/pending 改成 processing。
+	NotificationStatusProcessing = "processing" // 发送中（已领取）
 )
 
 // NotificationRecord 通知发送记录
 type NotificationRecord struct {
-	ID                   uint           `json:"id" gorm:"primaryKey"`
-	NotificationConfigID uint           `json:"notification_config_id" gorm:"not null;index"`
-	MetricID             uint           `json:"metric_id" gorm:"index"`
-	MetricReportID       uint           `json:"metric_report_id" gorm:"index"`
-	Status               string         `json:"status" gorm:"type:varchar(20);not null;default:'pending';index"`
-	RequestPayload       string         `json:"request_payload" gorm:"type:text"`
-	ResponsePayload      string         `json:"response_payload" gorm:"type:text"`
-	ErrorMessage         string         `json:"error_message" gorm:"type:text"`
-	RetryCount           int            `json:"retry_count" gorm:"default:0"`
-	NextRetryAt          *time.Time     `json:"next_retry_at" gorm:"index"`
-	CreatedAt            time.Time      `json:"created_at"`
-	UpdatedAt            time.Time      `json:"updated_at"`
-	DeletedAt            gorm.DeletedAt `json:"deleted_at" gorm:"index"`
+	ID                   uint   `json:"id" gorm:"primaryKey"`
+	NotificationConfigID uint   `json:"notification_config_id" gorm:"not null;index"`
+	MetricID             uint   `json:"metric_id" gorm:"index"`
+	MetricReportID       uint   `json:"metric_report_id" gorm:"index"`
+	Status               string `json:"status" gorm:"type:varchar(20);not null;default:'pending';index"`
+	// Trigger 标记真实发送还是手动测试：早期记录没有该列，回填为 metric。
+	Trigger         string         `json:"trigger" gorm:"type:varchar(20);not null;default:'metric'"`
+	RequestPayload  string         `json:"request_payload" gorm:"type:text"`
+	ResponsePayload string         `json:"response_payload" gorm:"type:text"`
+	ErrorMessage    string         `json:"error_message" gorm:"type:text"`
+	RetryCount      int            `json:"retry_count" gorm:"default:0"`
+	NextRetryAt     *time.Time     `json:"next_retry_at" gorm:"index"`
+	CreatedAt       time.Time      `json:"created_at"`
+	UpdatedAt       time.Time      `json:"updated_at"`
+	DeletedAt       gorm.DeletedAt `json:"deleted_at" gorm:"index"`
 
 	// 关联关系
 	NotificationConfig ProductNotification `json:"notification_config" gorm:"foreignKey:NotificationConfigID"`
@@ -39,6 +45,12 @@ type NotificationRecord struct {
 func (NotificationRecord) TableName() string {
 	return "notification_records"
 }
+
+// 记录来源
+const (
+	NotificationTriggerMetric = "metric" // 真实指标变化触发
+	NotificationTriggerManual = "manual" // 用户手动测试（仅用于可用性判定，不占用指标外键）
+)
 
 // IsRetryable 判断是否可以重试
 func (r *NotificationRecord) IsRetryable(maxRetries int) bool {
@@ -52,13 +64,100 @@ func (r *NotificationRecord) IsPermanentlyFailed() bool {
 
 // NotificationStats 通知统计信息
 type NotificationStats struct {
-	TotalSent    int64     `json:"total_sent"`
-	SuccessCount int64     `json:"success_count"`
-	FailureCount int64     `json:"failure_count"`
-	RetryingCount int64    `json:"retrying_count"`
-	LastSentAt   *time.Time `json:"last_sent_at"`
-	SuccessRate  float64   `json:"success_rate"`
-	IsHealthy    bool      `json:"is_healthy"`
+	TotalSent     int64      `json:"total_sent"`
+	SuccessCount  int64      `json:"success_count"`
+	FailureCount  int64      `json:"failure_count"`
+	RetryingCount int64      `json:"retrying_count"`
+	LastSentAt    *time.Time `json:"last_sent_at"`
+	SuccessRate   float64    `json:"success_rate"`
+	IsHealthy     bool       `json:"is_healthy"`
+
+	// 可用性：手动测试是最直接的证据，真实发送是间接证据。
+	LastManualAt      *time.Time `json:"last_manual_at"`
+	LastManualSuccess *bool      `json:"last_manual_success"`
+	LastSuccessAt     *time.Time `json:"last_success_at"`
+	LastFailureAt     *time.Time `json:"last_failure_at"`
+	LastError         string     `json:"last_error"`
+	Availability      string     `json:"availability"`
+}
+
+// 渠道可用性判定结果
+const (
+	// AvailabilityVerified 最近一次手动测试成功
+	AvailabilityVerified = "verified"
+	// AvailabilityOK 最近一次真实发送成功，且之后没有失败
+	AvailabilityOK = "ok"
+	// AvailabilityDegraded 最近一次失败，但历史上成功过
+	AvailabilityDegraded = "degraded"
+	// AvailabilityBroken 只有失败记录
+	AvailabilityBroken = "broken"
+	// AvailabilityUnknown 从未测试也从未真实发送
+	AvailabilityUnknown = "unknown"
+)
+
+// DetermineAvailability 依据「最晚一次证据」判定渠道可用性。
+//
+//	最晚一次是手动测试成功 → verified（直接验证了渠道本身）
+//	最晚一次是真实成功       → ok
+//	最晚一次失败但曾成功过   → degraded
+//	只有失败                 → broken
+//	没有任何记录             → unknown
+func (s *NotificationStats) DetermineAvailability() {
+	var manualAt, successAt, failureAt time.Time
+	if s.LastManualAt != nil {
+		manualAt = *s.LastManualAt
+	}
+	if s.LastSuccessAt != nil {
+		successAt = *s.LastSuccessAt
+	}
+	if s.LastFailureAt != nil {
+		failureAt = *s.LastFailureAt
+	}
+	if manualAt.IsZero() && successAt.IsZero() && failureAt.IsZero() {
+		s.Availability = AvailabilityUnknown
+		return
+	}
+
+	manualKnown := !manualAt.IsZero() && s.LastManualSuccess != nil
+	manualSuccess := manualKnown && *s.LastManualSuccess
+	if manualKnown && !manualSuccess && manualAt.After(failureAt) {
+		failureAt = manualAt
+	}
+	if manualSuccess && manualAt.After(successAt) {
+		successAt = manualAt
+	}
+
+	hasSuccess := !successAt.IsZero()
+	hasFailure := !failureAt.IsZero()
+	if hasFailure && (!hasSuccess || failureAt.After(successAt)) {
+		if hasSuccess {
+			s.Availability = AvailabilityDegraded
+		} else {
+			s.Availability = AvailabilityBroken
+		}
+		return
+	}
+	if manualSuccess && successAt.Equal(manualAt) {
+		s.Availability = AvailabilityVerified
+		return
+	}
+	s.Availability = AvailabilityOK
+}
+
+// NotificationTestResult 手动测试结果。
+// 单独成表而不是复用 notification_records：测试与指标无关，
+// 记录表有 fk_notification_records_metric 外键，写 0 会插入失败。
+type NotificationTestResult struct {
+	ID                   uint      `json:"id" gorm:"primaryKey"`
+	NotificationConfigID uint      `json:"notification_config_id" gorm:"not null;index"`
+	Success              bool      `json:"success" gorm:"not null;default:false"`
+	ErrorMessage         string    `json:"error_message" gorm:"type:text"`
+	CreatedAt            time.Time `json:"created_at" gorm:"index"`
+}
+
+// TableName 指定表名
+func (NotificationTestResult) TableName() string {
+	return "notification_test_results"
 }
 
 // CalculateSuccessRate 计算成功率

@@ -85,10 +85,11 @@ func (s *TaskSchedulerService) Stop() {
 	log.Println("定时任务调度器已停止")
 }
 
-// loadActiveTasks 加载所有活跃的定时任务
+// loadActiveTasks 加载所有仍需调度的定时任务。
+// 只排除 inactive：error 表示「上一轮失败」，不是停用，服务重启后也必须继续调度。
 func (s *TaskSchedulerService) loadActiveTasks() error {
 	var tasks []models.ScheduledTask
-	if err := database.DB.Where("status = ?", models.TaskStatusActive).Find(&tasks).Error; err != nil {
+	if err := database.DB.Where("status != ?", models.TaskStatusInactive).Find(&tasks).Error; err != nil {
 		return err
 	}
 
@@ -149,9 +150,10 @@ func (s *TaskSchedulerService) executeTaskSafely(task models.ScheduledTask) {
 		return
 	}
 
-	// 检查任务是否仍然活跃
-	if !currentTask.IsActive() {
-		log.Printf("跳过非活跃任务: %s", currentTask.Name)
+	// 只用 inactive 作为停用闸门：error 只表示「上一轮失败」，调度必须继续，
+	// 否则一次瞬时失败会让任务永久停摆（见 models.ScheduledTask.IsScheduled）。
+	if !currentTask.IsScheduled() {
+		log.Printf("跳过已停用的任务: %s", currentTask.Name)
 		return
 	}
 

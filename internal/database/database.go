@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/config"
@@ -60,6 +61,11 @@ func InitDB() {
 		config.AppConfig.DBName,
 	)
 
+	// 模型里的唯一性使用 `unique` 列标签而不是 `uniqueIndex`：
+	// GORM 的 MigrateColumnUnique 在 MySQL 上会把 uniqueIndex 误判成
+	// 「列级唯一约束」，用 ALTER TABLE ... DROP FOREIGN KEY 去删除同名索引，
+	// 报 Error 1091 并中断整表迁移，导致后续新表（通知相关表）不创建。
+	// `unique` 由建表语句直接生成 UNIQUE 约束，GORM 二次迁移能正确识别。
 	DB, err = gorm.Open(mysql.Open(dsn), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Info),
 	})
@@ -68,11 +74,13 @@ func InitDB() {
 	}
 	log.Println("MySQL database connected successfully")
 
-	// 自动迁移数据库表
-	err = DB.AutoMigrate(models.GetAllModels()...)
-	if err != nil {
-		log.Printf("Database migration warning: %v", err)
-		// 不要因为迁移错误而停止应用，继续运行
+	// 自动迁移数据库表。
+	// 逐个模型迁移而不是一次 AutoMigrate 全部：任一模型的索引/列变更失败
+	// （例如历史索引名不一致）会让整批中止，排在后面的新表永远不会被创建。
+	for _, model := range models.GetAllModels() {
+		if err := DB.AutoMigrate(model); err != nil {
+			log.Printf("Database migration warning (%T): %v", model, err)
+		}
 	}
 
 	// 强制创建GitHub API Token相关表
@@ -107,12 +115,86 @@ func InitDB() {
 		}
 	}
 
+	// 身份键迁移：老库的 users.github_id 上有唯一索引，且空串会让第二个无 GitHub
+	// 账号的用户（如 SSO 用户、Guest）直接插入失败。这里删掉旧索引并把历史 GitHub
+	// 账号回填为 provider='github' + subject=github_id，之后认人只看 (provider, subject)。
+	if err := migrateUserIdentity(); err != nil {
+		log.Printf("用户身份键迁移警告: %v", err)
+	}
+
+	// 租户骨架：没有 Tenant 时补一个默认租户（历史数据默认落在 0 号租户，不迁移也可以）。
+	if err := ensureDefaultTenant(); err != nil {
+		log.Printf("租户初始化警告: %v", err)
+	}
+
 	// 初始化Guest用户（如果启用了游客模式）
 	if config.AppConfig.GuestModeEnabled {
 		initGuestUser()
 	}
 
 	log.Println("Database connected and migrated successfully")
+}
+
+// migrateUserIdentity 把 users 表的历史身份字段迁移到 (provider, subject) 模型。
+// 幂等：可重复执行。
+func migrateUserIdentity() error {
+	m := DB.Migrator()
+
+	// 1) 删除 github_id 上的旧唯一索引（名字由 GORM 生成，逐个匹配名字里含 github_id 的索引）。
+	if m.HasTable(&models.User{}) {
+		indexes, err := m.GetIndexes(&models.User{})
+		if err != nil {
+			return err
+		}
+		for _, idx := range indexes {
+			unique, _ := idx.Unique()
+			if unique && strings.Contains(idx.Name(), "github_id") {
+				if err := m.DropIndex(&models.User{}, idx.Name()); err != nil {
+					return err
+				}
+				log.Printf("已删除 users.github_id 旧唯一索引 %q", idx.Name())
+			}
+		}
+	}
+
+	// 2) 回填历史 GitHub 账号：provider/subject 为空且 github_id 非空的行。
+	if m.HasTable(&models.User{}) && m.HasColumn(&models.User{}, "provider") {
+		res := DB.Exec("UPDATE users SET provider = ?, subject = github_id "+
+			"WHERE (provider IS NULL OR provider = '') AND github_id IS NOT NULL AND github_id <> ''",
+			models.IdentityProviderGitHub)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected > 0 {
+			log.Printf("已回填 %d 个历史 GitHub 账号的 provider/subject", res.RowsAffected)
+		}
+	}
+	return nil
+}
+
+// ensureDefaultTenant 保证至少有一个可用的租户记录，供多租户部署引用。
+// 单租户部署（DEFAULT_TENANT_ID=0）不会自动创建租户，保持历史行为。
+func ensureDefaultTenant() error {
+	configured := uint(0)
+	if config.AppConfig != nil {
+		configured = config.AppConfig.DefaultTenantID
+	}
+	if configured == 0 {
+		return nil
+	}
+	var count int64
+	if err := DB.Model(&models.Tenant{}).Where("id = ?", configured).Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return nil
+	}
+	return DB.Create(&models.Tenant{
+		ID:     configured,
+		Name:   fmt.Sprintf("tenant-%d", configured),
+		Slug:   fmt.Sprintf("tenant-%d", configured),
+		Status: models.TenantStatusActive,
+	}).Error
 }
 
 // initGuestUser 初始化Guest游客用户

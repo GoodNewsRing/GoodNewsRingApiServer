@@ -67,22 +67,22 @@ type ProductDashboardUserSettingsRequest struct {
 
 // ProductDashboardUserSettingsResponse 用户设置响应结构
 type ProductDashboardUserSettingsResponse struct {
-	ID                  uint      `json:"id"`
-	UserID              uint      `json:"user_id"`
-	ProductID           uint      `json:"product_id"`
-	VoiceEnabled        bool      `json:"voice_enabled"`
-	VoiceType           string    `json:"voice_type"`
-	VoiceSpeed          float32   `json:"voice_speed"`
-	VoiceVolume         float32   `json:"voice_volume"`
-	ThemeID             string    `json:"theme_id"`
-	FavoriteThemes      []string  `json:"favorite_themes"` // 收藏的主题ID列表
-	AutoRefresh         bool      `json:"auto_refresh"`
-	RefreshInterval     int       `json:"refresh_interval"`
-	NotificationEnabled bool      `json:"notification_enabled"`
+	ID                  uint     `json:"id"`
+	UserID              uint     `json:"user_id"`
+	ProductID           uint     `json:"product_id"`
+	VoiceEnabled        bool     `json:"voice_enabled"`
+	VoiceType           string   `json:"voice_type"`
+	VoiceSpeed          float32  `json:"voice_speed"`
+	VoiceVolume         float32  `json:"voice_volume"`
+	ThemeID             string   `json:"theme_id"`
+	FavoriteThemes      []string `json:"favorite_themes"` // 收藏的主题ID列表
+	AutoRefresh         bool     `json:"auto_refresh"`
+	RefreshInterval     int      `json:"refresh_interval"`
+	NotificationEnabled bool     `json:"notification_enabled"`
 	// 背景图片设置
-	BackgroundImageURL     string  `json:"background_image_url"`
-	BackgroundImageEnabled bool    `json:"background_image_enabled"`
-	BackgroundOpacity      float32 `json:"background_opacity"`
+	BackgroundImageURL     string    `json:"background_image_url"`
+	BackgroundImageEnabled bool      `json:"background_image_enabled"`
+	BackgroundOpacity      float32   `json:"background_opacity"`
 	CreatedAt              time.Time `json:"created_at"`
 	UpdatedAt              time.Time `json:"updated_at"`
 }

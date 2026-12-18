@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"sync"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/services"
@@ -45,8 +46,17 @@ func (h *ProductNotificationHandler) GetProductNotifications(c *gin.Context) {
 		return
 	}
 
+	// 附带每条渠道的可用性摘要：列表页要能一眼看出「这个渠道现在到底能不能用」，
+	// 而不是逐条再发一次 /stats 请求。
+	ids := make([]uint, 0, len(notifications))
+	for _, n := range notifications {
+		ids = append(ids, n.ID)
+	}
+	availability := services.NewNotificationRecordService().GetAvailabilityForConfigs(ids)
+
 	c.JSON(http.StatusOK, gin.H{
 		"notifications": notifications,
+		"availability":  availability,
 	})
 }
 
@@ -80,6 +90,23 @@ func (h *ProductNotificationHandler) GetNotificationByID(c *gin.Context) {
 	})
 }
 
+type notificationWriteRequest struct {
+	Name    string                  `json:"name" binding:"required"`
+	Type    models.NotificationType `json:"type" binding:"required"`
+	Enabled bool                    `json:"enabled"`
+	Config  json.RawMessage         `json:"config" binding:"required"`
+	// MetricID 非 0 时只对该指标生效（例如只推 Star 增长）。
+	MetricID         *uint   `json:"metric_id"`
+	Description      string  `json:"description"`
+	TriggerType      string  `json:"trigger_type"`
+	TriggerThreshold float64 `json:"trigger_threshold"`
+	CooldownMinutes  int     `json:"cooldown_minutes"`
+	TitleTemplate    string  `json:"title_template"`
+	ContentTemplate  string  `json:"content_template"`
+	MaxRetries       int     `json:"max_retries"`
+	RetryInterval    int     `json:"retry_interval"`
+}
+
 // CreateNotification 创建通知配置
 func (h *ProductNotificationHandler) CreateNotification(c *gin.Context) {
 	productIDStr := c.Param("id")
@@ -95,75 +122,38 @@ func (h *ProductNotificationHandler) CreateNotification(c *gin.Context) {
 		return
 	}
 
-	var req struct {
-		Name            string                  `json:"name" binding:"required"`
-		Type            models.NotificationType `json:"type" binding:"required"`
-		Enabled         bool                    `json:"enabled"`
-		Config          json.RawMessage         `json:"config" binding:"required"`
-		Description     string                  `json:"description"`
-		TriggerType     string                  `json:"trigger_type"`
-		TriggerThreshold float64                `json:"trigger_threshold"`
-		CooldownMinutes int                     `json:"cooldown_minutes"`
-		TitleTemplate   string                  `json:"title_template"`
-		ContentTemplate string                  `json:"content_template"`
-		MaxRetries      int                     `json:"max_retries"`
-		RetryInterval   int                     `json:"retry_interval"`
-	}
+	var req notificationWriteRequest
 
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})
 		return
 	}
 
-	// 验证触发类型
-	if req.TriggerType != "" && req.TriggerType != models.TriggerTypeAnyChange &&
-		req.TriggerType != models.TriggerTypeAbsolute && req.TriggerType != models.TriggerTypeRelative {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的触发类型，支持: any_change, absolute, relative"})
+	policy, err := services.NormalizeNotificationPolicy(req.TriggerType, req.MaxRetries, req.RetryInterval)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if err := services.NotificationTemplateFieldError(req.TitleTemplate, req.ContentTemplate, h.templateRenderer.ValidateTemplate); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
-	// 验证模板语法
-	if req.TitleTemplate != "" {
-		if err := h.templateRenderer.ValidateTemplate(req.TitleTemplate); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "标题模板错误: " + err.Error()})
-			return
-		}
-	}
-	if req.ContentTemplate != "" {
-		if err := h.templateRenderer.ValidateTemplate(req.ContentTemplate); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "内容模板错误: " + err.Error()})
-			return
-		}
-	}
-
-	// 设置默认值
-	triggerType := req.TriggerType
-	if triggerType == "" {
-		triggerType = models.TriggerTypeAnyChange
-	}
-	maxRetries := req.MaxRetries
-	if maxRetries <= 0 {
-		maxRetries = 3
-	}
-	retryInterval := req.RetryInterval
-	if retryInterval <= 0 {
-		retryInterval = 30
-	}
-
 	notification := &models.ProductNotification{
-		ProductID:       uint(productID),
-		Name:            req.Name,
-		Type:            req.Type,
-		Enabled:         req.Enabled,
-		Config:          string(req.Config),
-		Description:     req.Description,
-		TriggerType:     triggerType,
+		ProductID:        uint(productID),
+		Name:             req.Name,
+		Type:             req.Type,
+		Enabled:          req.Enabled,
+		Config:           string(req.Config),
+		MetricID:         normalizeNotificationMetricID(req.MetricID),
+		Description:      req.Description,
+		TriggerType:      policy.TriggerType,
 		TriggerThreshold: req.TriggerThreshold,
-		CooldownMinutes: req.CooldownMinutes,
-		TitleTemplate:   req.TitleTemplate,
-		ContentTemplate: req.ContentTemplate,
-		MaxRetries:      maxRetries,
-		RetryInterval:   retryInterval,
+		CooldownMinutes:  req.CooldownMinutes,
+		TitleTemplate:    req.TitleTemplate,
+		ContentTemplate:  req.ContentTemplate,
+		MaxRetries:       policy.MaxRetries,
+		RetryInterval:    policy.RetryInterval,
 	}
 
 	err = h.service.CreateNotification(notification, userID.(uint))
@@ -193,74 +183,37 @@ func (h *ProductNotificationHandler) UpdateNotification(c *gin.Context) {
 		return
 	}
 
-	var req struct {
-		Name            string                  `json:"name" binding:"required"`
-		Type            models.NotificationType `json:"type" binding:"required"`
-		Enabled         bool                    `json:"enabled"`
-		Config          json.RawMessage         `json:"config" binding:"required"`
-		Description     string                  `json:"description"`
-		TriggerType     string                  `json:"trigger_type"`
-		TriggerThreshold float64                `json:"trigger_threshold"`
-		CooldownMinutes int                     `json:"cooldown_minutes"`
-		TitleTemplate   string                  `json:"title_template"`
-		ContentTemplate string                  `json:"content_template"`
-		MaxRetries      int                     `json:"max_retries"`
-		RetryInterval   int                     `json:"retry_interval"`
-	}
+	var req notificationWriteRequest
 
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})
 		return
 	}
 
-	// 验证触发类型
-	if req.TriggerType != "" && req.TriggerType != models.TriggerTypeAnyChange &&
-		req.TriggerType != models.TriggerTypeAbsolute && req.TriggerType != models.TriggerTypeRelative {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的触发类型，支持: any_change, absolute, relative"})
+	policy, err := services.NormalizeNotificationPolicy(req.TriggerType, req.MaxRetries, req.RetryInterval)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if err := services.NotificationTemplateFieldError(req.TitleTemplate, req.ContentTemplate, h.templateRenderer.ValidateTemplate); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
-	// 验证模板语法
-	if req.TitleTemplate != "" {
-		if err := h.templateRenderer.ValidateTemplate(req.TitleTemplate); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "标题模板错误: " + err.Error()})
-			return
-		}
-	}
-	if req.ContentTemplate != "" {
-		if err := h.templateRenderer.ValidateTemplate(req.ContentTemplate); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "内容模板错误: " + err.Error()})
-			return
-		}
-	}
-
-	// 设置默认值
-	triggerType := req.TriggerType
-	if triggerType == "" {
-		triggerType = models.TriggerTypeAnyChange
-	}
-	maxRetries := req.MaxRetries
-	if maxRetries <= 0 {
-		maxRetries = 3
-	}
-	retryInterval := req.RetryInterval
-	if retryInterval <= 0 {
-		retryInterval = 30
-	}
-
 	updates := &models.ProductNotification{
-		Name:            req.Name,
-		Type:            req.Type,
-		Enabled:         req.Enabled,
-		Config:          string(req.Config),
-		Description:     req.Description,
-		TriggerType:     triggerType,
+		Name:             req.Name,
+		Type:             req.Type,
+		Enabled:          req.Enabled,
+		Config:           string(req.Config),
+		MetricID:         normalizeNotificationMetricID(req.MetricID),
+		Description:      req.Description,
+		TriggerType:      policy.TriggerType,
 		TriggerThreshold: req.TriggerThreshold,
-		CooldownMinutes: req.CooldownMinutes,
-		TitleTemplate:   req.TitleTemplate,
-		ContentTemplate: req.ContentTemplate,
-		MaxRetries:      maxRetries,
-		RetryInterval:   retryInterval,
+		CooldownMinutes:  req.CooldownMinutes,
+		TitleTemplate:    req.TitleTemplate,
+		ContentTemplate:  req.ContentTemplate,
+		MaxRetries:       policy.MaxRetries,
+		RetryInterval:    policy.RetryInterval,
 	}
 
 	err = h.service.UpdateNotification(uint(id), updates, userID.(uint))
@@ -335,14 +288,29 @@ func (h *ProductNotificationHandler) TestNotification(c *gin.Context) {
 
 	// 发送测试通知
 	err = h.notificationService.SendTestNotification(notification)
+
+	// 测试结果落库：这样「最近一次可用性」能在列表与统计里直接看到，
+	// 而不是只有一次性的提示框。记录失败不让测试请求本身报错。
+	recordService := services.NewNotificationRecordService()
+	if recordErr := recordService.RecordManualTest(uint(id), err); recordErr != nil {
+		// 记录失败只影响可用性统计，不应把「测试发送成功」也判成失败。
+		_ = recordErr
+	}
+
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "测试通知发送失败: " + err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":        "测试通知发送失败: " + err.Error(),
+			"availability": string(models.AvailabilityBroken),
+			"test_success": false,
+		})
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"message": "测试通知发送成功",
-		"type":    notification.Type,
+		"message":      "测试通知发送成功",
+		"type":         notification.Type,
+		"availability": models.AvailabilityVerified,
+		"test_success": true,
 	})
 }
 
@@ -375,6 +343,15 @@ func (h *ProductNotificationHandler) TestNotificationConfig(c *gin.Context) {
 		"message": "测试通知发送成功",
 		"type":    req.Type,
 	})
+}
+
+// normalizeNotificationMetricID 把「全部指标」统一存成 nil，
+// 避免 0 和 NULL 两种写法在查询与前端展示里各算一种状态。
+func normalizeNotificationMetricID(metricID *uint) *uint {
+	if metricID == nil || *metricID == 0 {
+		return nil
+	}
+	return metricID
 }
 
 // TestTemplate 测试模板渲染预览
@@ -464,6 +441,97 @@ func (h *ProductNotificationHandler) TestTemplate(c *gin.Context) {
 			"change_percent": vars.ChangePercent,
 			"unit":           vars.Unit,
 			"timestamp":      vars.Timestamp,
+		},
+	})
+}
+
+// TestAllNotifications 并发测试某产品下全部可服务端发送的渠道。
+// 逐条串行会导致 30+ 渠道总耗时过长（每条外部调用最长 10s），这里并发执行并汇总结果。
+// 浏览器推送不在服务端测试（它只能在前端本地弹窗），结果里标记为 skipped。
+func (h *ProductNotificationHandler) TestAllNotifications(c *gin.Context) {
+	productID, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的产品ID"})
+		return
+	}
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "未授权"})
+		return
+	}
+
+	notifications, err := h.service.GetProductNotifications(uint(productID), userID.(uint))
+	if err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+		return
+	}
+
+	type result struct {
+		ID           uint   `json:"id"`
+		Name         string `json:"name"`
+		Type         string `json:"type"`
+		Success      bool   `json:"success"`
+		Skipped      bool   `json:"skipped"`
+		Error        string `json:"error,omitempty"`
+		Availability string `json:"availability"`
+	}
+
+	recordService := services.NewNotificationRecordService()
+	results := make([]result, len(notifications))
+	var wg sync.WaitGroup
+	// 并发上限 8：足够快，又不会一次性打爆第三方接口的速率限制。
+	sem := make(chan struct{}, 8)
+
+	for i := range notifications {
+		wg.Add(1)
+		go func(i int, n models.ProductNotification) {
+			defer wg.Done()
+			results[i] = result{ID: n.ID, Name: n.Name, Type: string(n.Type)}
+
+			if n.Type == models.NotificationTypeBrowserPush {
+				results[i].Skipped = true
+				results[i].Availability = models.AvailabilityUnknown
+				return
+			}
+
+			sem <- struct{}{}
+			// 复用与单条测试完全相同的发送与判定逻辑，保证结论一致。
+			testErr := h.notificationService.SendTestNotification(&n)
+			<-sem
+
+			// 记录测试结果（与单条测试共用同一张表）。
+			_ = recordService.RecordManualTest(n.ID, testErr)
+
+			if testErr != nil {
+				results[i].Error = testErr.Error()
+				results[i].Availability = models.AvailabilityBroken
+				return
+			}
+			results[i].Success = true
+			results[i].Availability = models.AvailabilityVerified
+		}(i, notifications[i])
+	}
+	wg.Wait()
+
+	okCount, failCount, skipped := 0, 0, 0
+	for _, r := range results {
+		switch {
+		case r.Skipped:
+			skipped++
+		case r.Success:
+			okCount++
+		default:
+			failCount++
+		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"results": results,
+		"summary": gin.H{
+			"total":   len(results),
+			"success": okCount,
+			"failed":  failCount,
+			"skipped": skipped,
 		},
 	})
 }

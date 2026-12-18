@@ -15,13 +15,15 @@ import (
 
 // GitHubWebhookHandler GitHub Webhook处理器
 type GitHubWebhookHandler struct {
-	eventService *services.EventService
+	eventService  *services.EventService
+	metricService *services.MetricService
 }
 
 // NewGitHubWebhookHandler 创建新的GitHub Webhook处理器
 func NewGitHubWebhookHandler() *GitHubWebhookHandler {
 	return &GitHubWebhookHandler{
-		eventService: services.GlobalEventService,
+		eventService:  services.GlobalEventService,
+		metricService: services.NewMetricService(),
 	}
 }
 
@@ -113,7 +115,6 @@ func (h *GitHubWebhookHandler) handleStarEvent(payload map[string]interface{}, p
 		return fmt.Errorf("missing action in star event")
 	}
 
-	// 获取仓库信息
 	repo, ok := payload["repository"].(map[string]interface{})
 	if !ok {
 		return fmt.Errorf("missing repository in star event")
@@ -126,85 +127,12 @@ func (h *GitHubWebhookHandler) handleStarEvent(payload map[string]interface{}, p
 
 	log.Printf("Star event: action=%s, stars=%d", action, int(starCount))
 
-	// 查找GitHub Stars指标
-	var metric models.Metric
-	if err := database.DB.Where("product_id = ? AND type = ?", product.ID, "github_star").First(&metric).Error; err != nil {
-		log.Printf("GitHub Stars metric not found for product %d", product.ID)
-		return nil // 指标不存在，跳过处理
-	}
-
-	// 获取之前的值
-	var previousReport models.MetricReport
-	var oldValue float64 = 0
-	if err := database.DB.Where("metric_id = ?", metric.ID).Order("created_at DESC").First(&previousReport).Error; err == nil {
-		oldValue = previousReport.Value
-	}
-
-	// 计算变化
-	newValue := float64(starCount)
-	change := newValue - oldValue
-
-	// 创建指标报告
-	report := models.MetricReport{
-		MetricID:  metric.ID,
-		ProductID: product.ID,
-		UserID:    product.OwnerID, // 使用产品所有者作为报告者
-		Value:     newValue,
-		Change:    change,
-		Message:   fmt.Sprintf("GitHub webhook: %s", action),
-	}
-
-	if err := database.DB.Create(&report).Error; err != nil {
-		return fmt.Errorf("failed to create metric report: %v", err)
-	}
-
-	// 如果有变化，创建大屏事件
-	if change != 0 {
-		eventTitle := fmt.Sprintf("GitHub Stars %s", getChangeDescription(change))
-		eventMessage := fmt.Sprintf("仓库 %s 的 Stars 从 %.0f 变为 %.0f，%s %.0f",
-			product.GithubRepo, oldValue, newValue, getChangeVerb(change), change)
-
-		screenEvent := models.ScreenEvent{
-			ProductID: product.ID,
-			MetricID:  metric.ID,
-			EventType: "github_star",
-			Title:     eventTitle,
-			Message:   eventMessage,
-			OldValue:  oldValue,
-			NewValue:  newValue,
-			Change:    change,
-		}
-
-		if err := database.DB.Create(&screenEvent).Error; err != nil {
-			log.Printf("Failed to create screen event: %v", err)
-		} else {
-			// 发布WebSocket事件
-			h.eventService.Publish(services.Event{
-				Type: services.EventTypeWebSocketBroadcast,
-				Data: map[string]interface{}{
-					"product_id": product.ID,
-					"message": map[string]interface{}{
-						"type":       "screen_event",
-						"product_id": product.ID,
-						"event_id":   screenEvent.ID,
-						"title":      screenEvent.Title,
-						"message":    screenEvent.Message,
-						"old_value":  screenEvent.OldValue,
-						"new_value":  screenEvent.NewValue,
-						"change":     screenEvent.Change,
-						"created_at": screenEvent.CreatedAt,
-					},
-				},
-			})
-		}
-	}
-
-	return nil
+	return h.recordWebhookMetric(product, "github_star", float64(starCount),
+		fmt.Sprintf("GitHub webhook: %s", action))
 }
 
 // handleForkEvent 处理fork事件
 func (h *GitHubWebhookHandler) handleForkEvent(payload map[string]interface{}, product *models.Product) error {
-	// 获取仓库信息
 	repo, ok := payload["repository"].(map[string]interface{})
 	if !ok {
 		return fmt.Errorf("missing repository in fork event")
@@ -217,106 +145,7 @@ func (h *GitHubWebhookHandler) handleForkEvent(payload map[string]interface{}, p
 
 	log.Printf("Fork event: forks=%d", int(forkCount))
 
-	// 查找GitHub Forks指标
-	var metric models.Metric
-	if err := database.DB.Where("product_id = ? AND type = ?", product.ID, "github_fork").First(&metric).Error; err != nil {
-		log.Printf("GitHub Forks metric not found for product %d", product.ID)
-		return nil
-	}
-
-	// 获取之前的值
-	var previousReport models.MetricReport
-	var oldValue float64 = 0
-	if err := database.DB.Where("metric_id = ?", metric.ID).Order("created_at DESC").First(&previousReport).Error; err == nil {
-		oldValue = previousReport.Value
-	}
-
-	// 计算变化
-	newValue := float64(forkCount)
-	change := newValue - oldValue
-
-	// 创建指标报告
-	report := models.MetricReport{
-		MetricID:  metric.ID,
-		ProductID: product.ID,
-		UserID:    product.OwnerID,
-		Value:     newValue,
-		Change:    change,
-		Message:   "GitHub webhook: fork",
-	}
-
-	if err := database.DB.Create(&report).Error; err != nil {
-		return fmt.Errorf("failed to create metric report: %v", err)
-	}
-
-	// 如果有变化，创建大屏事件
-	if change != 0 {
-		eventTitle := fmt.Sprintf("GitHub Forks %s", getChangeDescription(change))
-		eventMessage := fmt.Sprintf("仓库 %s 的 Forks 从 %.0f 变为 %.0f，%s %.0f",
-			product.GithubRepo, oldValue, newValue, getChangeVerb(change), change)
-
-		screenEvent := models.ScreenEvent{
-			ProductID: product.ID,
-			MetricID:  metric.ID,
-			EventType: "github_fork",
-			Title:     eventTitle,
-			Message:   eventMessage,
-			OldValue:  oldValue,
-			NewValue:  newValue,
-			Change:    change,
-		}
-
-		if err := database.DB.Create(&screenEvent).Error; err != nil {
-			log.Printf("Failed to create screen event: %v", err)
-		} else {
-			// 发布WebSocket事件
-			h.eventService.Publish(services.Event{
-				Type: services.EventTypeWebSocketBroadcast,
-				Data: map[string]interface{}{
-					"product_id": product.ID,
-					"message": map[string]interface{}{
-						"type":       "screen_event",
-						"product_id": product.ID,
-						"event_id":   screenEvent.ID,
-						"title":      screenEvent.Title,
-						"message":    screenEvent.Message,
-						"old_value":  screenEvent.OldValue,
-						"new_value":  screenEvent.NewValue,
-						"change":     screenEvent.Change,
-						"created_at": screenEvent.CreatedAt,
-					},
-				},
-			})
-		}
-	}
-
-	return nil
-}
-
-// handlePingEvent 处理ping事件（webhook测试）
-func (h *GitHubWebhookHandler) handlePingEvent(payload map[string]interface{}, product *models.Product) error {
-	log.Printf("Received ping event for product %d", product.ID)
-	return nil
-}
-
-// getChangeDescription 获取变化描述
-func getChangeDescription(change float64) string {
-	if change > 0 {
-		return "增长"
-	} else if change < 0 {
-		return "减少"
-	}
-	return "无变化"
-}
-
-// getChangeVerb 获取变化动词
-func getChangeVerb(change float64) string {
-	if change > 0 {
-		return "增加了"
-	} else if change < 0 {
-		return "减少了"
-	}
-	return "无变化"
+	return h.recordWebhookMetric(product, "github_fork", float64(forkCount), "GitHub webhook: fork")
 }
 
 // handleIssuesEvent 处理issues事件
@@ -326,7 +155,6 @@ func (h *GitHubWebhookHandler) handleIssuesEvent(payload map[string]interface{},
 		return fmt.Errorf("missing action in issues event")
 	}
 
-	// 获取仓库信息
 	repo, ok := payload["repository"].(map[string]interface{})
 	if !ok {
 		return fmt.Errorf("missing repository in issues event")
@@ -339,80 +167,8 @@ func (h *GitHubWebhookHandler) handleIssuesEvent(payload map[string]interface{},
 
 	log.Printf("Issues event: action=%s, open_issues=%d", action, int(openIssuesCount))
 
-	// 查找GitHub Issues指标
-	var metric models.Metric
-	if err := database.DB.Where("product_id = ? AND type = ?", product.ID, "github_issue").First(&metric).Error; err != nil {
-		log.Printf("GitHub Issues metric not found for product %d", product.ID)
-		return nil
-	}
-
-	// 获取之前的值
-	var previousReport models.MetricReport
-	var oldValue float64 = 0
-	if err := database.DB.Where("metric_id = ?", metric.ID).Order("created_at DESC").First(&previousReport).Error; err == nil {
-		oldValue = previousReport.Value
-	}
-
-	// 计算变化
-	newValue := float64(openIssuesCount)
-	change := newValue - oldValue
-
-	// 创建指标报告
-	report := models.MetricReport{
-		MetricID:  metric.ID,
-		ProductID: product.ID,
-		UserID:    product.OwnerID,
-		Value:     newValue,
-		Change:    change,
-		Message:   fmt.Sprintf("GitHub webhook: issues %s", action),
-	}
-
-	if err := database.DB.Create(&report).Error; err != nil {
-		return fmt.Errorf("failed to create metric report: %v", err)
-	}
-
-	// 如果有变化，创建大屏事件
-	if change != 0 {
-		eventTitle := fmt.Sprintf("GitHub Issues %s", getChangeDescription(change))
-		eventMessage := fmt.Sprintf("仓库 %s 的开放 Issues 从 %.0f 变为 %.0f，%s %.0f",
-			product.GithubRepo, oldValue, newValue, getChangeVerb(change), change)
-
-		screenEvent := models.ScreenEvent{
-			ProductID: product.ID,
-			MetricID:  metric.ID,
-			EventType: "github_issue",
-			Title:     eventTitle,
-			Message:   eventMessage,
-			OldValue:  oldValue,
-			NewValue:  newValue,
-			Change:    change,
-		}
-
-		if err := database.DB.Create(&screenEvent).Error; err != nil {
-			log.Printf("Failed to create screen event: %v", err)
-		} else {
-			// 发布WebSocket事件
-			h.eventService.Publish(services.Event{
-				Type: services.EventTypeWebSocketBroadcast,
-				Data: map[string]interface{}{
-					"product_id": product.ID,
-					"message": map[string]interface{}{
-						"type":       "screen_event",
-						"product_id": product.ID,
-						"event_id":   screenEvent.ID,
-						"title":      screenEvent.Title,
-						"message":    screenEvent.Message,
-						"old_value":  screenEvent.OldValue,
-						"new_value":  screenEvent.NewValue,
-						"change":     screenEvent.Change,
-						"created_at": screenEvent.CreatedAt,
-					},
-				},
-			})
-		}
-	}
-
-	return nil
+	return h.recordWebhookMetric(product, "github_issue", float64(openIssuesCount),
+		fmt.Sprintf("GitHub webhook: issues %s", action))
 }
 
 // handlePullRequestEvent 处理pull_request事件
@@ -422,7 +178,6 @@ func (h *GitHubWebhookHandler) handlePullRequestEvent(payload map[string]interfa
 		return fmt.Errorf("missing action in pull_request event")
 	}
 
-	// 获取仓库信息
 	repo, ok := payload["repository"].(map[string]interface{})
 	if !ok {
 		return fmt.Errorf("missing repository in pull_request event")
@@ -435,81 +190,61 @@ func (h *GitHubWebhookHandler) handlePullRequestEvent(payload map[string]interfa
 
 	log.Printf("Pull request event: action=%s, open_issues=%d", action, int(openIssuesCount))
 
-	// 查找GitHub Pull Requests指标
+	// GitHub API 里 open_issues_count 包含 PRs，这里沿用既有简化口径。
+	return h.recordWebhookMetric(product, "github_pr", float64(openIssuesCount),
+		fmt.Sprintf("GitHub webhook: pull_request %s", action))
+}
+
+// recordWebhookMetric 是 GitHub webhook 各事件共用的落库与分发入口：
+// 找到产品下对应类型的指标 → 计算变化 → 写入报告 → 复用统一的
+// 「事件 → 动作」分发（提醒/动作/大屏事件/通知），不再各自手搓 ScreenEvent。
+func (h *GitHubWebhookHandler) recordWebhookMetric(product *models.Product, metricType string, newValue float64, message string) error {
 	var metric models.Metric
-	if err := database.DB.Where("product_id = ? AND type = ?", product.ID, "github_pr").First(&metric).Error; err != nil {
-		log.Printf("GitHub Pull Requests metric not found for product %d", product.ID)
-		return nil
+	if err := database.DB.Where("product_id = ? AND type = ?", product.ID, metricType).First(&metric).Error; err != nil {
+		log.Printf("GitHub %s metric not found for product %d", metricType, product.ID)
+		return nil // 指标不存在，跳过处理
 	}
 
-	// 获取之前的值
-	var previousReport models.MetricReport
-	var oldValue float64 = 0
-	if err := database.DB.Where("metric_id = ?", metric.ID).Order("created_at DESC").First(&previousReport).Error; err == nil {
-		oldValue = previousReport.Value
-	}
-
-	// 计算变化（GitHub API中open_issues_count包含了PRs）
-	// 这里简化处理，实际应该调用GitHub API获取准确的PR数量
-	newValue := float64(openIssuesCount)
-	change := newValue - oldValue
-
-	// 创建指标报告
 	report := models.MetricReport{
 		MetricID:  metric.ID,
 		ProductID: product.ID,
-		UserID:    product.OwnerID,
+		UserID:    product.OwnerID, // 使用产品所有者作为报告者
 		Value:     newValue,
-		Change:    change,
-		Message:   fmt.Sprintf("GitHub webhook: pull_request %s", action),
+		Message:   message,
 	}
 
-	if err := database.DB.Create(&report).Error; err != nil {
+	// 变化量交给 ReportMetric 在写库锁内计算：这里先查旧值再写，会和定时同步并发
+	// 读到同一条旧报告，同一次增长被响应两次。ReportMetric 同时负责落库与分发。
+	if err := h.metricService.ReportMetric(&report); err != nil {
 		return fmt.Errorf("failed to create metric report: %v", err)
 	}
-
-	// 如果有变化，创建大屏事件
-	if change != 0 {
-		eventTitle := fmt.Sprintf("GitHub Pull Requests %s", getChangeDescription(change))
-		eventMessage := fmt.Sprintf("仓库 %s 的开放 Pull Requests 从 %.0f 变为 %.0f，%s %.0f",
-			product.GithubRepo, oldValue, newValue, getChangeVerb(change), change)
-
-		screenEvent := models.ScreenEvent{
-			ProductID: product.ID,
-			MetricID:  metric.ID,
-			EventType: "github_pr",
-			Title:     eventTitle,
-			Message:   eventMessage,
-			OldValue:  oldValue,
-			NewValue:  newValue,
-			Change:    change,
-		}
-
-		if err := database.DB.Create(&screenEvent).Error; err != nil {
-			log.Printf("Failed to create screen event: %v", err)
-		} else {
-			// 发布WebSocket事件
-			h.eventService.Publish(services.Event{
-				Type: services.EventTypeWebSocketBroadcast,
-				Data: map[string]interface{}{
-					"product_id": product.ID,
-					"message": map[string]interface{}{
-						"type":       "screen_event",
-						"product_id": product.ID,
-						"event_id":   screenEvent.ID,
-						"title":      screenEvent.Title,
-						"message":    screenEvent.Message,
-						"old_value":  screenEvent.OldValue,
-						"new_value":  screenEvent.NewValue,
-						"change":     screenEvent.Change,
-						"created_at": screenEvent.CreatedAt,
-					},
-				},
-			})
-		}
-	}
-
 	return nil
+}
+
+// handlePingEvent 处理ping事件（webhook测试）
+func (h *GitHubWebhookHandler) handlePingEvent(payload map[string]interface{}, product *models.Product) error {
+	log.Printf("Received ping event for product %d", product.ID)
+	return nil
+}
+
+// getChangeDescription 获取变化描述（展示层与测试使用）
+func getChangeDescription(change float64) string {
+	if change > 0 {
+		return "增长"
+	} else if change < 0 {
+		return "减少"
+	}
+	return "无变化"
+}
+
+// getChangeVerb 获取变化动词（展示层与测试使用）
+func getChangeVerb(change float64) string {
+	if change > 0 {
+		return "增加了"
+	} else if change < 0 {
+		return "减少了"
+	}
+	return "无变化"
 }
 
 // handlePushEvent 处理push事件

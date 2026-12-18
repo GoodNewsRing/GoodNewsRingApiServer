@@ -4,17 +4,20 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/services"
 	"github.com/gin-gonic/gin"
 )
 
 type ProductInvitationHandler struct {
 	invitationService *services.ProductInvitationService
+	productService    *services.ProductService
 }
 
 func NewProductInvitationHandler() *ProductInvitationHandler {
 	return &ProductInvitationHandler{
 		invitationService: services.NewProductInvitationService(),
+		productService:    services.NewProductService(),
 	}
 }
 
@@ -51,10 +54,10 @@ func (h *ProductInvitationHandler) CreateInvitation(c *gin.Context) {
 	}
 
 	invitation, err := h.invitationService.CreateInvitation(
-		uint(productID), 
-		userID.(uint), 
-		req.InviteeEmail, 
-		req.Role, 
+		uint(productID),
+		userID.(uint),
+		req.InviteeEmail,
+		req.Role,
 		req.Message,
 	)
 	if err != nil {
@@ -67,6 +70,13 @@ func (h *ProductInvitationHandler) CreateInvitation(c *gin.Context) {
 
 // GetInvitationByUUID 根据UUID获取邀请详情
 func (h *ProductInvitationHandler) GetInvitationByUUID(c *gin.Context) {
+	userIDVal, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	userID := userIDVal.(uint)
+
 	uuid := c.Param("uuid")
 	if uuid == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "UUID is required"})
@@ -76,6 +86,19 @@ func (h *ProductInvitationHandler) GetInvitationByUUID(c *gin.Context) {
 	invitation, err := h.invitationService.GetInvitationByUUID(uuid)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Invitation not found"})
+		return
+	}
+
+	// 邀请信息包含被邀请者邮箱与邀请者信息，只应暴露给相关方：
+	// 被邀请者本人（邮箱匹配）或该产品的所有者/邀请者。
+	userVal, _ := c.Get("user")
+	user, _ := userVal.(models.User)
+	related := user.IsAdmin ||
+		user.Email == invitation.InviteeEmail ||
+		invitation.InviterID == userID ||
+		h.productService.IsUserProductOwner(invitation.ProductID, userID)
+	if !related {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Permission denied"})
 		return
 	}
 

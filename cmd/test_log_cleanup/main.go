@@ -21,13 +21,15 @@ func main() {
 	executor := services.NewTaskExecutorService()
 
 	// 测试日志清理功能
-	log.Println("执行日志清理...")
-
-	// 使用反射调用私有方法进行测试
-	// 这里我们直接调用清理逻辑
-	testCleanupOldLogs(executor)
+	runLogCleanupTest(executor)
 
 	log.Println("日志清理测试完成")
+}
+
+// runLogCleanupTest 执行一次日志清理测试。
+func runLogCleanupTest(executor *services.TaskExecutorService) {
+	log.Println("执行日志清理...")
+	testCleanupOldLogs(executor)
 }
 
 // testCleanupOldLogs 测试日志清理功能

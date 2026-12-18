@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -11,6 +12,9 @@ import (
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/services"
 	"github.com/gin-gonic/gin"
 )
+
+// errMetricNotFound 表示没有指标配置匹配给定的 webhook token。
+var errMetricNotFound = errors.New("metric not found for webhook token")
 
 type WebhookHandler struct {
 	metricService *services.MetricService
@@ -32,7 +36,7 @@ func (h *WebhookHandler) HandleMetricWebhook(c *gin.Context) {
 
 	// 查找对应的指标
 	metric, err := h.findMetricByWebhookToken(webhookToken)
-	if err != nil {
+	if err != nil || metric == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Invalid webhook token"})
 		return
 	}
@@ -81,9 +85,11 @@ func (h *WebhookHandler) HandleMetricWebhook(c *gin.Context) {
 	report := &models.MetricReport{
 		MetricID:  metric.ID,
 		ProductID: metric.ProductID,
-		UserID:    1, // 使用系统用户ID，或者可以从配置中获取
-		Value:     floatValue,
-		Message:   message,
+		// 上报人记产品 owner 而不是写死的 1：1 号用户通常是 Guest，而游客数据重置
+		// 任务按 user_id 清理上报，会把真实产品的历史数据删掉（2026-12-18 线上发生过）。
+		UserID:  services.ReportUserIDForProduct(metric.ProductID),
+		Value:   floatValue,
+		Message: message,
 	}
 
 	if err := h.metricService.ReportMetric(report); err != nil {
@@ -122,13 +128,17 @@ func (h *WebhookHandler) findMetricByWebhookToken(webhookToken string) (*models.
 		}
 
 		if token, exists := config["webhookToken"]; exists {
-			if token.(string) == webhookToken {
+			// config 是任意 JSON，webhookToken 不一定是字符串；用类型断言而非裸 .(string)，
+			// 否则一个数字/对象 token 会 panic。
+			if s, ok := token.(string); ok && s == webhookToken {
 				return &metric, nil
 			}
 		}
 	}
 
-	return nil, err
+	// 没有匹配的指标要如实返回错误，调用方据此回 404。此前这里返回 nil, nil，
+	// 调用方只检查 err，随后对 nil metric 解引用会 panic。
+	return nil, errMetricNotFound
 }
 
 // validateAuthToken 验证认证令牌

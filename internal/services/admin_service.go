@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/config"
+
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 	"gorm.io/gorm"
@@ -47,6 +49,10 @@ func (s *AdminService) GetUserList(req UserListRequest) (*UserListResponse, erro
 	}
 
 	query := database.DB.Model(&models.User{})
+	// 多租户部署下管理员只看到本租户用户；单租户(0)不过滤以保留历史行为。
+	if t := configOrDefaultTenant(); t != 0 {
+		query = query.Where("tenant_id = ?", t)
+	}
 
 	// 搜索条件
 	if req.Search != "" {
@@ -93,9 +99,13 @@ func (s *AdminService) GetUserList(req UserListRequest) (*UserListResponse, erro
 
 // BanUser 封禁用户
 func (s *AdminService) BanUser(userID uint, adminID uint) error {
-	// 检查用户是否存在
+	// 检查用户是否存在（限定本租户）
 	var user models.User
-	if err := database.DB.First(&user, userID).Error; err != nil {
+	q := database.DB
+	if t := configOrDefaultTenant(); t != 0 {
+		q = q.Where("tenant_id = ?", t)
+	}
+	if err := q.First(&user, userID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errors.New("用户不存在")
 		}
@@ -122,9 +132,13 @@ func (s *AdminService) BanUser(userID uint, adminID uint) error {
 
 // UnbanUser 解封用户
 func (s *AdminService) UnbanUser(userID uint) error {
-	// 检查用户是否存在
+	// 检查用户是否存在（限定本租户）
 	var user models.User
-	if err := database.DB.First(&user, userID).Error; err != nil {
+	q := database.DB
+	if t := configOrDefaultTenant(); t != 0 {
+		q = q.Where("tenant_id = ?", t)
+	}
+	if err := q.First(&user, userID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errors.New("用户不存在")
 		}
@@ -141,9 +155,13 @@ func (s *AdminService) UnbanUser(userID uint) error {
 
 // SetUserAdmin 设置用户管理员权限
 func (s *AdminService) SetUserAdmin(userID uint, isAdmin bool) error {
-	// 检查用户是否存在
+	// 检查用户是否存在（限定本租户）
 	var user models.User
-	if err := database.DB.First(&user, userID).Error; err != nil {
+	q := database.DB
+	if t := configOrDefaultTenant(); t != 0 {
+		q = q.Where("tenant_id = ?", t)
+	}
+	if err := q.First(&user, userID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errors.New("用户不存在")
 		}
@@ -160,9 +178,13 @@ func (s *AdminService) SetUserAdmin(userID uint, isAdmin bool) error {
 
 // SetUserAdminByEmail 通过邮箱设置用户管理员权限
 func (s *AdminService) SetUserAdminByEmail(email string, isAdmin bool) error {
-	// 查找用户
+	// 查找用户（同邮箱在多个租户都存在时，取本实例默认租户内的那个，避免跨租户误提升）
 	var user models.User
-	if err := database.DB.Where("email = ?", email).First(&user).Error; err != nil {
+	q := database.DB.Where("email = ?", email)
+	if cfg := configOrDefaultTenant(); cfg != 0 {
+		q = q.Where("tenant_id = ?", cfg)
+	}
+	if err := q.First(&user).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("邮箱为 %s 的用户不存在", email)
 		}
@@ -175,6 +197,14 @@ func (s *AdminService) SetUserAdminByEmail(email string, isAdmin bool) error {
 	}
 
 	return nil
+}
+
+// configOrDefaultTenant 读取本实例默认租户。
+func configOrDefaultTenant() uint {
+	if config.AppConfig == nil {
+		return 0
+	}
+	return config.AppConfig.DefaultTenantID
 }
 
 // GetUserStats 获取用户统计信息

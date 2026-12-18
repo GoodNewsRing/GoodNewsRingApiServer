@@ -29,9 +29,9 @@ func (h *ApiTokenHandler) CreateUserToken(c *gin.Context) {
 	}
 
 	var req struct {
-		Name        string                       `json:"name" binding:"required"`
-		Permissions models.ApiTokenPermissions  `json:"permissions"`
-		ExpiresAt   *time.Time                   `json:"expires_at,omitempty"`
+		Name        string                     `json:"name" binding:"required"`
+		Permissions models.ApiTokenPermissions `json:"permissions"`
+		ExpiresAt   *time.Time                 `json:"expires_at,omitempty"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -64,9 +64,9 @@ func (h *ApiTokenHandler) CreateProductToken(c *gin.Context) {
 	}
 
 	var req struct {
-		Name        string                       `json:"name" binding:"required"`
-		Permissions models.ApiTokenPermissions  `json:"permissions"`
-		ExpiresAt   *time.Time                   `json:"expires_at,omitempty"`
+		Name        string                     `json:"name" binding:"required"`
+		Permissions models.ApiTokenPermissions `json:"permissions"`
+		ExpiresAt   *time.Time                 `json:"expires_at,omitempty"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -99,9 +99,9 @@ func (h *ApiTokenHandler) CreateMetricToken(c *gin.Context) {
 	}
 
 	var req struct {
-		Name        string                       `json:"name" binding:"required"`
-		Permissions models.ApiTokenPermissions  `json:"permissions"`
-		ExpiresAt   *time.Time                   `json:"expires_at,omitempty"`
+		Name        string                     `json:"name" binding:"required"`
+		Permissions models.ApiTokenPermissions `json:"permissions"`
+		ExpiresAt   *time.Time                 `json:"expires_at,omitempty"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {

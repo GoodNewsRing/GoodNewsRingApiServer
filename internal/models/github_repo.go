@@ -9,26 +9,26 @@ import (
 // GitHubRepo GitHub仓库信息表
 type GitHubRepo struct {
 	ID            uint           `json:"id" gorm:"primaryKey"`
-	Owner         string         `json:"owner" gorm:"type:varchar(255);not null"`        // 仓库所有者
-	Name          string         `json:"name" gorm:"type:varchar(255);not null"`         // 仓库名称
-	FullName      string         `json:"full_name" gorm:"type:varchar(500);uniqueIndex"` // 完整名称 owner/name
-	Description   string         `json:"description" gorm:"type:text"`                   // 仓库描述
-	Language      string         `json:"language" gorm:"type:varchar(100)"`              // 主要编程语言
-	Stars         int            `json:"stars" gorm:"default:0"`                         // Star数量
-	Forks         int            `json:"forks" gorm:"default:0"`                         // Fork数量
-	Watchers      int            `json:"watchers" gorm:"default:0"`                      // Watch数量
-	Issues        int            `json:"issues" gorm:"default:0"`                        // 开放Issue数量
-	PullReqs      int            `json:"pull_reqs" gorm:"default:0"`                     // 开放PR数量
-	Size          int            `json:"size" gorm:"default:0"`                          // 仓库大小(KB)
-	DefaultBranch string         `json:"default_branch" gorm:"type:varchar(100)"`        // 默认分支
-	IsPrivate     bool           `json:"is_private" gorm:"default:false"`                // 是否私有
-	IsFork        bool           `json:"is_fork" gorm:"default:false"`                   // 是否为Fork
-	IsArchived    bool           `json:"is_archived" gorm:"default:false"`               // 是否已归档
-	CreatedAt     time.Time      `json:"created_at"`                                     // 创建时间
-	UpdatedAt     time.Time      `json:"updated_at"`                                     // 更新时间
-	DeletedAt     gorm.DeletedAt `json:"deleted_at" gorm:"index"`                        // 软删除
-	LastFetchAt   time.Time      `json:"last_fetch_at"`                                  // 最后抓取时间
-	FetchCount    int            `json:"fetch_count" gorm:"default:0"`                   // 抓取次数
+	Owner         string         `json:"owner" gorm:"type:varchar(255);not null"`   // 仓库所有者
+	Name          string         `json:"name" gorm:"type:varchar(255);not null"`    // 仓库名称
+	FullName      string         `json:"full_name" gorm:"type:varchar(500);unique"` // 完整名称 owner/name
+	Description   string         `json:"description" gorm:"type:text"`              // 仓库描述
+	Language      string         `json:"language" gorm:"type:varchar(100)"`         // 主要编程语言
+	Stars         int            `json:"stars" gorm:"default:0"`                    // Star数量
+	Forks         int            `json:"forks" gorm:"default:0"`                    // Fork数量
+	Watchers      int            `json:"watchers" gorm:"default:0"`                 // Watch数量
+	Issues        int            `json:"issues" gorm:"default:0"`                   // 开放Issue数量
+	PullReqs      int            `json:"pull_reqs" gorm:"default:0"`                // 开放PR数量
+	Size          int            `json:"size" gorm:"default:0"`                     // 仓库大小(KB)
+	DefaultBranch string         `json:"default_branch" gorm:"type:varchar(100)"`   // 默认分支
+	IsPrivate     bool           `json:"is_private" gorm:"default:false"`           // 是否私有
+	IsFork        bool           `json:"is_fork" gorm:"default:false"`              // 是否为Fork
+	IsArchived    bool           `json:"is_archived" gorm:"default:false"`          // 是否已归档
+	CreatedAt     time.Time      `json:"created_at"`                                // 创建时间
+	UpdatedAt     time.Time      `json:"updated_at"`                                // 更新时间
+	DeletedAt     gorm.DeletedAt `json:"deleted_at" gorm:"index"`                   // 软删除
+	LastFetchAt   time.Time      `json:"last_fetch_at"`                             // 最后抓取时间
+	FetchCount    int            `json:"fetch_count" gorm:"default:0"`              // 抓取次数
 
 	// 404检查相关字段
 	IsNotFound    bool       `json:"is_not_found" gorm:"default:false"` // 是否404
@@ -66,20 +66,29 @@ func (GitHubRepoHistory) TableName() string {
 
 // ScreenEvent 大屏事件表，用于存储需要在大屏上显示的事件
 type ScreenEvent struct {
-	ID        uint           `json:"id" gorm:"primaryKey"`
-	ProductID uint           `json:"product_id" gorm:"not null"`                   // 关联的产品ID
-	MetricID  uint           `json:"metric_id" gorm:"not null"`                    // 关联的指标ID
-	EventType string         `json:"event_type" gorm:"type:varchar(100);not null"` // 事件类型：github_star, github_fork等
-	Title     string         `json:"title" gorm:"type:varchar(500);not null"`      // 事件标题
-	Message   string         `json:"message" gorm:"type:text"`                     // 事件消息
-	OldValue  float64        `json:"old_value"`                                    // 变化前的值
-	NewValue  float64        `json:"new_value"`                                    // 变化后的值
-	Change    float64        `json:"change" gorm:"column:change_value"`            // 变化量
-	IsRead    bool           `json:"is_read" gorm:"default:false"`                 // 是否已读
-	AudioFile string         `json:"audio_file" gorm:"type:varchar(500)"`          // 音频文件路径
-	CreatedAt time.Time      `json:"created_at"`                                   // 创建时间
-	UpdatedAt time.Time      `json:"updated_at"`                                   // 更新时间
-	DeletedAt gorm.DeletedAt `json:"deleted_at" gorm:"index"`                      // 软删除
+	ID          uint    `json:"id" gorm:"primaryKey"`
+	ProductID   uint    `json:"product_id" gorm:"not null"`                      // 关联的产品ID
+	MetricID    uint    `json:"metric_id" gorm:"not null"`                       // 关联的指标ID
+	EventType   string  `json:"event_type" gorm:"type:varchar(100);not null"`    // 事件类型：github_star, github_fork等
+	Title       string  `json:"title" gorm:"type:varchar(500);not null"`         // 事件标题
+	Message     string  `json:"message" gorm:"type:text"`                        // 事件消息
+	OldValue    float64 `json:"old_value"`                                       // 变化前的值
+	NewValue    float64 `json:"new_value"`                                       // 变化后的值
+	Change      float64 `json:"change" gorm:"column:change_value"`               // 变化量
+	IsRead      bool    `json:"is_read" gorm:"default:false"`                    // 是否已读
+	AudioFile   string  `json:"audio_file" gorm:"type:varchar(500)"`             // 音频文件路径（历史字段）
+	AudioKind   string  `json:"audio_kind" gorm:"type:varchar(20)"`              // builtin / custom / legacy
+	AudioID     string  `json:"audio_id" gorm:"type:varchar(100)"`               // 音效 ID 或上传文件 ID
+	AudioPlans  string  `json:"audio_plans" gorm:"type:text"`                    // 完整播报计划（JSON，AlertPlan 列表）
+	ActionsJSON string  `json:"actions_json,omitempty" gorm:"type:text"`         // 拍平后的动作列表（JSON，供事件回放按原顺序复现）
+	TriggerName string  `json:"trigger_name,omitempty" gorm:"type:varchar(255)"` // 命中的提醒配置名称（溯源用）
+	// TriggerDetail 事件级的触发判定结果（JSON，见 models.TriggerOutcome）。
+	// TriggerName 只记录「第一条命中的提醒」，同时命中多条 / 被静默期抑制 /
+	// 命中但动作全空时，光看 TriggerName 无法解释「这次为什么没响」。
+	TriggerDetail string         `json:"trigger_detail,omitempty" gorm:"type:text"`
+	CreatedAt     time.Time      `json:"created_at"`              // 创建时间
+	UpdatedAt     time.Time      `json:"updated_at"`              // 更新时间
+	DeletedAt     gorm.DeletedAt `json:"deleted_at" gorm:"index"` // 软删除
 
 	// 关联关系
 	Product Product `json:"product" gorm:"foreignKey:ProductID"`
@@ -89,6 +98,34 @@ type ScreenEvent struct {
 // TableName 指定表名
 func (ScreenEvent) TableName() string {
 	return "screen_events"
+}
+
+// 触发结果状态（TriggerOutcome.Status）
+const (
+	// TriggerStatusFired 至少产出了一条可执行动作。
+	TriggerStatusFired = "fired"
+	// TriggerStatusNotMatched 提醒存在但本次条件不满足。
+	TriggerStatusNotMatched = "not_matched"
+	// TriggerStatusCooldown 命中条件但处于静默期，被主动抑制。
+	TriggerStatusCooldown = "cooldown"
+	// TriggerStatusFallback 没配任何启用提醒，用指标名兜底播报。
+	TriggerStatusFallback = "fallback"
+	// TriggerStatusConfigError 读取提醒配置失败，按「不响」处理。
+	TriggerStatusConfigError = "config_error"
+)
+
+// TriggerOutcome 一次指标变化的触发判定结果，落库到 ScreenEvent.TriggerDetail。
+//
+// 事件表的存在不再等价于「响了」：配了提醒但全部被静默期抑制时，事件仍会
+// 建档（供事件列表展示），此时 Status=cooldown 而 actions 为空。区分
+// Fired/NotMatched/Cooldown/Fallback 后，用户能从事件详情解释每一次「响没响」。
+type TriggerOutcome struct {
+	Status      string   `json:"status"`
+	Evaluated   int      `json:"evaluated"`             // 启用的提醒条数
+	Fired       []string `json:"fired,omitempty"`       // 命中并产出动作的提醒名
+	Suppressed  []string `json:"suppressed,omitempty"`  // 命中但处于静默期的提醒名
+	NotMatched  []string `json:"not_matched,omitempty"` // 未命中条件的提醒名
+	ActionCount int      `json:"action_count"`          // 最终下发的动作条数
 }
 
 // IsRecentlyFetched 检查是否在指定时间内已经抓取过

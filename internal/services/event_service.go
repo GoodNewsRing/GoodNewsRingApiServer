@@ -120,11 +120,12 @@ func (s *EventService) PublishGitHubRepoUpdate(repo *models.GitHubRepo, oldRepo 
 	s.Publish(event)
 }
 
-// GitHubRepoUpdateHandler GitHub仓库更新事件处理器
+// GitHubRepoUpdateHandler GitHub仓库更新事件处理器。
+// 它把仓库数值变化翻译成指标上报，再交给统一的「事件 → 动作」分发，
+// 因此手动点「同步 GitHub」也会命中提醒配置（阈值、视觉、通知都一样）。
 type GitHubRepoUpdateHandler struct {
 	productService *ProductService
 	metricService  *MetricService
-	screenService  *ScreenEventService
 }
 
 // NewGitHubRepoUpdateHandler 创建GitHub仓库更新事件处理器
@@ -132,7 +133,6 @@ func NewGitHubRepoUpdateHandler() *GitHubRepoUpdateHandler {
 	return &GitHubRepoUpdateHandler{
 		productService: NewProductService(),
 		metricService:  NewMetricService(),
-		screenService:  NewScreenEventService(),
 	}
 }
 
@@ -268,12 +268,26 @@ func (h *GitHubRepoUpdateHandler) processMetric(product models.Product, metric m
 		return nil
 	}
 
-	// 如果有变化且变化大于0，生成大屏事件
-	if hasChanges && change > 0 {
-		if err := h.screenService.CreateScreenEvent(product.ID, metric.ID, metric.Type, metricName, currentValue-change, currentValue, change, metric.AudioFile); err != nil {
-			return fmt.Errorf("创建大屏事件失败: %v", err)
+	// 如果有变化，上报指标并交给统一分发（命中提醒、广播事件）。
+	// current 里的值是「本轮同步后的当前值」，change 是相对上一轮的差值。
+	//
+	// 注意必须先把报告落库再分发：DispatchMetricReport 只负责「建事件 → 广播 → 通知」，
+	// 不会写 metric_reports。此前手动同步只分发不落库，下一轮同步读到的仍是旧报告，
+	// 变化量会被重复计算（同一次增长每次都响），历史曲线也永远是空的。
+	if hasChanges && change != 0 {
+		report := &models.MetricReport{
+			MetricID:  metric.ID,
+			ProductID: product.ID,
+			UserID:    ReportUserIDForProduct(product.ID),
+			Value:     currentValue,
+			Change:    change,
+			Message:   "手动同步 GitHub",
 		}
-		log.Printf("创建大屏事件: %s %s +%.0f", product.Name, metricName, change)
+		if err := database.DB.Create(report).Error; err != nil {
+			return fmt.Errorf("保存指标报告失败: %v", err)
+		}
+		h.metricService.DispatchMetricReport(&metric, report)
+		log.Printf("同步生成事件: %s %s %v", product.Name, metricName, change)
 	}
 
 	return nil

@@ -83,6 +83,15 @@ func (n *WebHookNotifier) Send(config WebHookConfig, data NotificationData) erro
 	return nil
 }
 
+// ResolveWebHookMethod turns a blank method into POST and leaves every other
+// value unchanged, including a lowercase "get".
+func ResolveWebHookMethod(method string) string {
+	if method == "" {
+		return "POST"
+	}
+	return method
+}
+
 // SendTest 发送测试通知
 func (n *WebHookNotifier) SendTest(config WebHookConfig) error {
 	testData := NotificationData{

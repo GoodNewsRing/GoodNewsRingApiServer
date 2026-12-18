@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 	"github.com/gin-gonic/gin"
 )
@@ -79,6 +80,18 @@ func RequireMetricAccess() gin.HandlerFunc {
 			c.Next()
 			return
 		case "product":
+			// 产品级 Token 只能访问归属于该产品的指标。此前这里直接 c.Next()，
+			// 使一个产品级 Token 可以读写任意产品的任意指标（越权）。
+			metricIDStr := c.Param("metric_id")
+			if metricIDStr == "" {
+				metricIDStr = c.Param("id")
+			}
+			paramID, err := strconv.ParseUint(metricIDStr, 10, 32)
+			if err != nil || !metricBelongsToProduct(uint(paramID), c.GetUint("product_id")) {
+				c.JSON(http.StatusForbidden, gin.H{"error": "API token does not have access to this metric"})
+				c.Abort()
+				return
+			}
 			c.Next()
 			return
 		case "metric":
@@ -103,6 +116,16 @@ func RequireMetricAccess() gin.HandlerFunc {
 			return
 		}
 	}
+}
+
+// metricBelongsToProduct 判断指标是否归属于给定产品。查不到归属时一律返回 false，
+// 让越权/异常都落到拒绝分支。
+func metricBelongsToProduct(metricID, productID uint) bool {
+	var metric models.Metric
+	if err := database.DB.Select("id", "product_id").First(&metric, metricID).Error; err != nil {
+		return false
+	}
+	return metric.ProductID == productID
 }
 
 // IsApiTokenAuth 检查当前请求是否通过 API Token 认证

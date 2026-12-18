@@ -1,13 +1,10 @@
 package handlers
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
-	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -418,94 +415,76 @@ func (h *MetricAlertHandler) TestAlert(c *gin.Context) {
 		return
 	}
 
-	// 构造测试变量
+	// 构造测试变量。方向取自触发条件：下降告警的预览必须是「下降」，
+	// 否则用户看到的示例文案和真实触发时相反。
+	changeValue := 5.0
+	oldValue := 100.0
+	if alertIsDecrease(alert) {
+		changeValue = -5
+		oldValue = 110.0
+	}
+	currentValue := oldValue + changeValue
+	changePercent := 0.0
+	if oldValue != 0 {
+		changePercent = changeValue / oldValue * 100
+	}
 	variables := models.AlertVariables{
-		MetricName:   alert.Metric.Name,
-		ProductName:  "测试产品",
-		CurrentValue: 100,
-		ChangeValue:  5,
-		RepoName:     "test/repo",
-		Timestamp:    "2025-08-13 15:30:00",
+		MetricName:    alert.Metric.Name,
+		ProductName:   "测试产品",
+		CurrentValue:  currentValue,
+		ChangeValue:   changeValue,
+		ChangePercent: changePercent,
+		RepoName:      "test/repo",
+		Unit:          alert.Metric.Unit,
+		Timestamp:     "2025-08-13 15:30:00",
 	}
 
-	var response gin.H
-	if alert.AlertType == "speech" {
-		// 替换变量生成测试文本
-		testText := h.alertService.ReplaceVariables(alert.SpeechText, variables)
-		response = gin.H{
-			"type": "speech",
-			"text": testText,
-		}
-	} else if alert.AlertType == "audio" {
-		response = gin.H{
-			"type":       "audio",
-			"audio_file": alert.AudioFile,
-			"audio_type": alert.AudioType,
-		}
+	// 预览与真实触发走同一套动作模型：返回 actions，前端按动作类型执行
+	speechText := ""
+	if alert.SpeechText != "" {
+		speechText = h.alertService.ReplaceVariables(alert.SpeechText, variables)
 	}
+	verb, dir := "增长", "增长"
+	if changeValue < 0 {
+		verb, dir = "下降", "下降"
+	}
+	ctx := models.AlertActionContext{
+		SpeechText: speechText,
+		Title:      fmt.Sprintf("%s %s了 %s", alert.Metric.Name, verb, models.FormatChange(absFloat(changeValue))),
+		Body:       fmt.Sprintf("%s 从 %s %s到 %s", alert.Metric.Name, models.FormatChange(oldValue), dir, models.FormatChange(currentValue)),
+	}
+	actions := models.ActionFromAlert(alert, ctx)
 
-	c.JSON(http.StatusOK, response)
+	c.JSON(http.StatusOK, gin.H{
+		"actions": actions,
+		// 兼容旧前端：speech 与 audio 仍回显原字段
+		"type":       alert.AlertType,
+		"text":       speechText,
+		"audio_file": alert.AudioFile,
+		"audio_type": alert.AudioType,
+	})
 }
 
-// UploadAudioFile 上传自定义音频文件
-func (h *MetricAlertHandler) UploadAudioFile(c *gin.Context) {
-	userID, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
-		return
+// alertIsDecrease 判断提醒配置是否面向下降。只看触发条件里的 decrease / compare lt：
+// 其余（any/absolute/relative/compare gt）都按增长预览。
+func alertIsDecrease(alert *models.MetricAlert) bool {
+	if alert == nil || alert.TriggerCondition == "" {
+		return false
 	}
-
-	// 获取上传的文件
-	file, err := c.FormFile("audio")
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "No file uploaded"})
-		return
+	var cond models.TriggerCondition
+	if err := json.Unmarshal([]byte(alert.TriggerCondition), &cond); err != nil {
+		return false
 	}
-
-	// 检查文件类型
-	allowedTypes := []string{".mp3", ".wav", ".ogg", ".m4a", ".aac"}
-	ext := strings.ToLower(filepath.Ext(file.Filename))
-	isAllowed := false
-	for _, allowedType := range allowedTypes {
-		if ext == allowedType {
-			isAllowed = true
-			break
-		}
+	if cond.Type == models.TriggerConditionTypeDecrease {
+		return true
 	}
+	return cond.Type == models.TriggerConditionTypeCompare && cond.Compare == models.TriggerCompareLT
+}
 
-	if !isAllowed {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Unsupported file type. Allowed types: mp3, wav, ogg, m4a, aac"})
-		return
+// absFloat 取绝对值，用于预览文案里的变化量。
+func absFloat(v float64) float64 {
+	if v < 0 {
+		return -v
 	}
-
-	// 检查文件大小（限制为10MB）
-	if file.Size > 10*1024*1024 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "File size too large. Maximum size is 10MB"})
-		return
-	}
-
-	// 创建上传目录
-	uploadDir := "uploads/audios"
-	if err := os.MkdirAll(uploadDir, 0755); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create upload directory"})
-		return
-	}
-
-	// 生成唯一文件名
-	timestamp := time.Now().Unix()
-	filename := fmt.Sprintf("%d_%d%s", userID.(uint), timestamp, ext)
-	filepath := filepath.Join(uploadDir, filename)
-
-	// 保存文件
-	if err := c.SaveUploadedFile(file, filepath); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save file"})
-		return
-	}
-
-	// 返回文件路径
-	c.JSON(http.StatusOK, gin.H{
-		"message":   "File uploaded successfully",
-		"file_path": "/" + filepath,
-		"filename":  filename,
-	})
+	return v
 }

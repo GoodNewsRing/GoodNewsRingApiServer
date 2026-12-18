@@ -45,7 +45,7 @@ func setupTestDB(t *testing.T) *gorm.DB {
 // Unit test: Verify product_created activities return "activity.productCreated"
 func TestProductCreatedTranslationKey(t *testing.T) {
 	setupTestDB(t)
-	
+
 	// Create test user
 	user := models.User{
 		Email:    "test@example.com",
@@ -61,10 +61,10 @@ func TestProductCreatedTranslationKey(t *testing.T) {
 		CreatedAt:   time.Now(),
 	}
 	database.DB.Create(&product)
-	
+
 	handler := NewDashboardHandler()
 	activities, err := handler.getRecentActivity(user.ID)
-	
+
 	if err != nil {
 		t.Fatalf("getRecentActivity failed: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestProductCreatedTranslationKey(t *testing.T) {
 // Unit test: Verify metric_created activities return "activity.metricCreated"
 func TestMetricCreatedTranslationKey(t *testing.T) {
 	setupTestDB(t)
-	
+
 	// Create test user
 	user := models.User{
 		Email:    "test@example.com",
@@ -113,10 +113,10 @@ func TestMetricCreatedTranslationKey(t *testing.T) {
 		CreatedAt:   time.Now(),
 	}
 	database.DB.Create(&metric)
-	
+
 	handler := NewDashboardHandler()
 	activities, err := handler.getRecentActivity(user.ID)
-	
+
 	if err != nil {
 		t.Fatalf("getRecentActivity failed: %v", err)
 	}
@@ -140,7 +140,7 @@ func TestMetricCreatedTranslationKey(t *testing.T) {
 // Unit test: Verify metric_reported activities return "activity.metricReported"
 func TestMetricReportedTranslationKey(t *testing.T) {
 	setupTestDB(t)
-	
+
 	// Create test user
 	user := models.User{
 		Email:    "test@example.com",
@@ -174,10 +174,10 @@ func TestMetricReportedTranslationKey(t *testing.T) {
 		CreatedAt: time.Now(),
 	}
 	database.DB.Create(&report)
-	
+
 	handler := NewDashboardHandler()
 	activities, err := handler.getRecentActivity(user.ID)
-	
+
 	if err != nil {
 		t.Fatalf("getRecentActivity failed: %v", err)
 	}
@@ -216,9 +216,9 @@ func TestBackendTranslationKeyGeneration(t *testing.T) {
 
 			// Define activity types and their expected translation keys
 			activityTypes := []struct {
-				activityType     string
-				expectedKey      string
-				setupFunc        func(userID uint) error
+				activityType string
+				expectedKey  string
+				setupFunc    func(userID uint) error
 			}{
 				{
 					activityType: "product_created",

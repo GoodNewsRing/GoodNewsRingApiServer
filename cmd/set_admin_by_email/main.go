@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"strings"
@@ -25,18 +26,7 @@ func main() {
 
 	// 检查必需参数
 	if *email == "" {
-		fmt.Println("使用方法:")
-		fmt.Println("  go run cmd/set_admin_by_email/main.go -email=user@example.com [-admin=true|false] [-create] [-username=用户名]")
-		fmt.Println("")
-		fmt.Println("参数:")
-		fmt.Println("  -email     用户邮箱地址 (必需)")
-		fmt.Println("  -admin     是否设置为管理员，默认为true")
-		fmt.Println("  -create    如果用户不存在则创建用户")
-		fmt.Println("  -username  用户名 (创建用户时使用，默认使用邮箱前缀)")
-		fmt.Println("")
-		fmt.Println("示例:")
-		fmt.Println("  go run cmd/set_admin_by_email/main.go -email=CC11001100@qq.com -create")
-		fmt.Println("  go run cmd/set_admin_by_email/main.go -email=user@example.com -admin=false")
+		printUsage(os.Stdout)
 		os.Exit(1)
 	}
 
@@ -76,6 +66,22 @@ func main() {
 	}
 }
 
+// printUsage 打印命令行使用说明
+func printUsage(w io.Writer) {
+	fmt.Fprintln(w, "使用方法:")
+	fmt.Fprintln(w, "  go run cmd/set_admin_by_email/main.go -email=user@example.com [-admin=true|false] [-create] [-username=用户名]")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "参数:")
+	fmt.Fprintln(w, "  -email     用户邮箱地址 (必需)")
+	fmt.Fprintln(w, "  -admin     是否设置为管理员，默认为true")
+	fmt.Fprintln(w, "  -create    如果用户不存在则创建用户")
+	fmt.Fprintln(w, "  -username  用户名 (创建用户时使用，默认使用邮箱前缀)")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "示例:")
+	fmt.Fprintln(w, "  go run cmd/set_admin_by_email/main.go -email=CC11001100@qq.com -create")
+	fmt.Fprintln(w, "  go run cmd/set_admin_by_email/main.go -email=user@example.com -admin=false")
+}
+
 // verifyUserAdmin 验证用户管理员权限
 func verifyUserAdmin(email string) error {
 	var user struct {
@@ -100,15 +106,19 @@ func verifyUserAdmin(email string) error {
 	return nil
 }
 
+// deriveUsername 根据邮箱推导用户名（取 @ 前缀，没有则用整个邮箱）
+func deriveUsername(email string) string {
+	if atIndex := strings.Index(email, "@"); atIndex > 0 {
+		return email[:atIndex]
+	}
+	return email
+}
+
 // createUserIfNotExists 创建用户如果不存在
 func createUserIfNotExists(email, username string, isAdmin bool) error {
 	// 如果没有提供用户名，使用邮箱前缀
 	if username == "" {
-		if atIndex := strings.Index(email, "@"); atIndex > 0 {
-			username = email[:atIndex]
-		} else {
-			username = email
-		}
+		username = deriveUsername(email)
 	}
 
 	// 生成API Token

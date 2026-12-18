@@ -114,7 +114,9 @@ func (s *ScheduledTaskService) GetTaskStats() (map[string]interface{}, error) {
 	}
 
 	// 今日执行次数
-	today := time.Now().Truncate(24 * time.Hour)
+	// 注意：不能用 time.Now().Truncate(24h)，它按 UTC 零点截断，
+	// 在非 UTC 时区（例如东八区）会把当地时间 8:00 之前的执行算到「昨天」。
+	today := startOfLocalDay(time.Now())
 	var todayExecutions int64
 	if err := database.DB.Model(&models.ScheduledTaskLog{}).
 		Where("created_at >= ?", today).
@@ -137,6 +139,12 @@ func (s *ScheduledTaskService) GetTaskStats() (map[string]interface{}, error) {
 		"today_executions": todayExecutions,
 		"today_successes":  todaySuccesses,
 	}, nil
+}
+
+// startOfLocalDay 返回给定时间所在本地自然日的零点。
+func startOfLocalDay(t time.Time) time.Time {
+	y, m, d := t.Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, t.Location())
 }
 
 // GetGitHubTaskStats 获取GitHub任务统计信息

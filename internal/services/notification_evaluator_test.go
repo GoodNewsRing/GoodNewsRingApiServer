@@ -176,15 +176,19 @@ func TestCooldownEnforcement(t *testing.T) {
 			configID := uint(1)
 			metricID := uint(1)
 
-			// 创建一条最近的成功通知记录
+			// 创建一条最近送达的成功通知记录。
+			// 静默期以 updated_at（真正送达时刻）为基准，created_at 只是首次尝试时间。
 			recentTime := time.Now().Add(-time.Duration(cooldownMinutes/2) * time.Minute)
 			record := &models.NotificationRecord{
 				NotificationConfigID: configID,
 				MetricID:             metricID,
 				Status:               models.NotificationStatusSuccess,
-				CreatedAt:            recentTime,
 			}
-			db.Create(record)
+			if err := db.Create(record).Error; err != nil {
+				return false
+			}
+			db.Model(&models.NotificationRecord{}).Where("id = ?", record.ID).
+				Updates(map[string]interface{}{"created_at": recentTime, "updated_at": recentTime})
 
 			// 检查静默期
 			inCooldown := evaluator.CheckCooldown(configID, metricID, cooldownMinutes)
@@ -207,15 +211,18 @@ func TestCooldownEnforcement(t *testing.T) {
 			configID := uint(1)
 			metricID := uint(1)
 
-			// 创建一条过期的成功通知记录
+			// 创建一条早已送达的成功通知记录
 			expiredTime := time.Now().Add(-time.Duration(cooldownMinutes+1) * time.Minute)
 			record := &models.NotificationRecord{
 				NotificationConfigID: configID,
 				MetricID:             metricID,
 				Status:               models.NotificationStatusSuccess,
-				CreatedAt:            expiredTime,
 			}
-			db.Create(record)
+			if err := db.Create(record).Error; err != nil {
+				return false
+			}
+			db.Model(&models.NotificationRecord{}).Where("id = ?", record.ID).
+				Updates(map[string]interface{}{"created_at": expiredTime, "updated_at": expiredTime})
 
 			// 检查静默期
 			inCooldown := evaluator.CheckCooldown(configID, metricID, cooldownMinutes)
@@ -240,7 +247,6 @@ func TestCooldownEnforcement(t *testing.T) {
 				NotificationConfigID: uint(configID),
 				MetricID:             uint(metricID),
 				Status:               models.NotificationStatusSuccess,
-				CreatedAt:            time.Now(),
 			}
 			db.Create(record)
 

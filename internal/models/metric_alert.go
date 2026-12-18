@@ -1,6 +1,8 @@
 package models
 
 import (
+	"encoding/json"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -8,40 +10,63 @@ import (
 
 // MetricAlert 指标提醒配置模型
 type MetricAlert struct {
-	ID               uint           `json:"id" gorm:"primaryKey"`
-	MetricID         uint           `json:"metric_id" gorm:"not null"`
-	Name             string         `json:"name" gorm:"type:varchar(255);not null"`                             // 提醒配置名称
-	AlertType        string         `json:"alert_type" gorm:"type:varchar(50);not null"`                        // speech, audio
-	Enabled          bool           `json:"enabled" gorm:"default:true"`                                        // 是否启用
-	TriggerCondition string         `json:"trigger_condition" gorm:"type:text"`                                 // JSON格式的触发条件
-	SpeechText       string         `json:"speech_text" gorm:"type:text"`                                       // 语音播报文本
-	AudioFile        string         `json:"audio_file" gorm:"type:varchar(500)"`                                // 音频文件路径
-	AudioType        string         `json:"audio_type" gorm:"type:varchar(50);default:'builtin'"`               // builtin, custom
-	VoiceType        string         `json:"voice_type" gorm:"type:varchar(100);default:'zh-CN-XiaoxiaoNeural'"` // 语音类型ID
-	CreatedAt        time.Time      `json:"created_at"`
-	UpdatedAt        time.Time      `json:"updated_at"`
-	DeletedAt        gorm.DeletedAt `json:"deleted_at" gorm:"index"`
+	ID               uint   `json:"id" gorm:"primaryKey"`
+	MetricID         uint   `json:"metric_id" gorm:"not null"`
+	Name             string `json:"name" gorm:"type:varchar(255);not null"`                             // 提醒配置名称
+	AlertType        string `json:"alert_type" gorm:"type:varchar(50);not null"`                        // speech, audio, visual, browser_ping, toast
+	Enabled          bool   `json:"enabled" gorm:"default:true"`                                        // 是否启用
+	TriggerCondition string `json:"trigger_condition" gorm:"type:text"`                                 // JSON格式的触发条件
+	SpeechText       string `json:"speech_text" gorm:"type:text"`                                       // 语音播报文本
+	AudioFile        string `json:"audio_file" gorm:"type:varchar(500)"`                                // 音频文件路径
+	AudioType        string `json:"audio_type" gorm:"type:varchar(50);default:'builtin'"`               // sound: builtin/custom；visual: subtle/notice/celebrate
+	VoiceType        string `json:"voice_type" gorm:"type:varchar(100);default:'zh-CN-XiaoxiaoNeural'"` // 语音类型ID
+	// CooldownMinutes 单条提醒的静默期（分钟）。0 表示不静默。
+	// 此前只有 ProductNotification 有静默期，指标提醒没有：GitHub 每 5 分钟同步一次，
+	// 「任意增长」的提醒会每 5 分钟响一次，用户无法抑制。现在与通知对齐。
+	CooldownMinutes int `json:"cooldown_minutes" gorm:"default:0"`
+	// LastTriggeredAt 上次真正产出动作的时间，用于计算静默期。由命中提醒的一方写入。
+	LastTriggeredAt *time.Time     `json:"last_triggered_at,omitempty" gorm:"index"`
+	CreatedAt       time.Time      `json:"created_at"`
+	UpdatedAt       time.Time      `json:"updated_at"`
+	DeletedAt       gorm.DeletedAt `json:"deleted_at" gorm:"index"`
 
 	// 关联关系
 	Metric Metric `json:"metric" gorm:"foreignKey:MetricID"`
 }
 
 // TriggerCondition 触发条件结构
+//
+// Type 决定「什么算一次变化」：
+//   - "any"（或空）：任意正向变化
+//   - "absolute"：变化量 >= Threshold
+//   - "relative"：变化百分比 >= Threshold
+//   - "decrease"：任意负向变化（下降告警）
+//
+// Compare 把「变化」换成「和基准值比」：lt / gt 与 Threshold 比较当前值。
+// 这两种语义此前前端写了、后端从未执行（前后端各有一套触发求值实现），
+// 现在统一由 EvaluateTriggerCondition 处理。
+//
+// TimeWindow 是「相邻两次上报之间的间隔超过它就不算连续变化」的消抖窗口，
+// 由 EvaluateTriggerChange 使用；但当前没有任何调用方填充带时间戳的历史，
+// 因此该字段仍只被存储、未参与求值。
 type TriggerCondition struct {
-	Type        string  `json:"type"`        // absolute, relative, any
+	Type        string  `json:"type"`        // any, absolute, relative, decrease, compare
 	Threshold   float64 `json:"threshold"`   // 阈值
-	TimeWindow  int     `json:"time_window"` // 时间窗口（分钟）
+	Compare     string  `json:"compare"`     // compare 类型时的比较方向：lt / gt
+	TimeWindow  int     `json:"time_window"` // 时间窗口（分钟，暂未参与求值）
 	Description string  `json:"description"` // 条件描述
 }
 
 // AlertVariables 提醒变量结构
 type AlertVariables struct {
-	MetricName   string  `json:"metric_name"`
-	ProductName  string  `json:"product_name"`
-	CurrentValue float64 `json:"current_value"`
-	ChangeValue  float64 `json:"change_value"`
-	RepoName     string  `json:"repo_name,omitempty"`
-	Timestamp    string  `json:"timestamp"`
+	MetricName    string  `json:"metric_name"`
+	ProductName   string  `json:"product_name"`
+	CurrentValue  float64 `json:"current_value"`
+	ChangeValue   float64 `json:"change_value"`
+	ChangePercent float64 `json:"change_percent"`
+	RepoName      string  `json:"repo_name,omitempty"`
+	Unit          string  `json:"unit"`
+	Timestamp     string  `json:"timestamp"`
 }
 
 // BuiltinAudio 内置音频结构
@@ -72,158 +97,158 @@ type VoiceType struct {
 func GetBuiltinAudios() []BuiltinAudio {
 	return []BuiltinAudio{
 		// 基础庆祝音效
-		{ID: "congratulations", Name: "恭喜发财", File: "/audios/congratulations.mp3"},
-		{ID: "success", Name: "成功提示", File: "/audios/success.mp3"},
-		{ID: "celebration", Name: "庆祝音效", File: "/audios/celebration.mp3"},
-		{ID: "bell", Name: "铃声提醒", File: "/audios/bell.mp3"},
-		{ID: "cheer", Name: "欢呼声", File: "/audios/cheer.mp3"},
+		{ID: "congratulations", Name: "恭喜发财", File: "builtin:congratulations"},
+		{ID: "success", Name: "成功提示", File: "builtin:success"},
+		{ID: "celebration", Name: "庆祝音效", File: "builtin:celebration"},
+		{ID: "bell", Name: "铃声提醒", File: "builtin:bell"},
+		{ID: "cheer", Name: "欢呼声", File: "builtin:cheer"},
 
 		// 节日庆祝音效
-		{ID: "new_year", Name: "新年快乐", File: "/audios/new_year.mp3"},
-		{ID: "birthday", Name: "生日快乐", File: "/audios/birthday.mp3"},
-		{ID: "christmas", Name: "圣诞快乐", File: "/audios/christmas.mp3"},
-		{ID: "spring_festival", Name: "春节祝福", File: "/audios/spring_festival.mp3"},
-		{ID: "mid_autumn", Name: "中秋佳节", File: "/audios/mid_autumn.mp3"},
+		{ID: "new_year", Name: "新年快乐", File: "builtin:new_year"},
+		{ID: "birthday", Name: "生日快乐", File: "builtin:birthday"},
+		{ID: "christmas", Name: "圣诞快乐", File: "builtin:christmas"},
+		{ID: "spring_festival", Name: "春节祝福", File: "builtin:spring_festival"},
+		{ID: "mid_autumn", Name: "中秋佳节", File: "builtin:mid_autumn"},
 
 		// 成就解锁音效
-		{ID: "achievement_1", Name: "成就解锁1", File: "/audios/achievement_1.mp3"},
-		{ID: "achievement_2", Name: "成就解锁2", File: "/audios/achievement_2.mp3"},
-		{ID: "achievement_3", Name: "成就解锁3", File: "/audios/achievement_3.mp3"},
-		{ID: "level_up", Name: "升级提示", File: "/audios/level_up.mp3"},
-		{ID: "milestone", Name: "里程碑", File: "/audios/milestone.mp3"},
+		{ID: "achievement_1", Name: "成就解锁1", File: "builtin:achievement_1"},
+		{ID: "achievement_2", Name: "成就解锁2", File: "builtin:achievement_2"},
+		{ID: "achievement_3", Name: "成就解锁3", File: "builtin:achievement_3"},
+		{ID: "level_up", Name: "升级提示", File: "builtin:level_up"},
+		{ID: "milestone", Name: "里程碑", File: "builtin:milestone"},
 
 		// 胜利音效
-		{ID: "victory_1", Name: "胜利1", File: "/audios/victory_1.mp3"},
-		{ID: "victory_2", Name: "胜利2", File: "/audios/victory_2.mp3"},
-		{ID: "victory_3", Name: "胜利3", File: "/audios/victory_3.mp3"},
-		{ID: "win", Name: "获胜", File: "/audios/win.mp3"},
-		{ID: "champion", Name: "冠军", File: "/audios/champion.mp3"},
+		{ID: "victory_1", Name: "胜利1", File: "builtin:victory_1"},
+		{ID: "victory_2", Name: "胜利2", File: "builtin:victory_2"},
+		{ID: "victory_3", Name: "胜利3", File: "builtin:victory_3"},
+		{ID: "win", Name: "获胜", File: "builtin:win"},
+		{ID: "champion", Name: "冠军", File: "builtin:champion"},
 
 		// 鼓掌音效
-		{ID: "applause_1", Name: "鼓掌1", File: "/audios/applause_1.mp3"},
-		{ID: "applause_2", Name: "鼓掌2", File: "/audios/applause_2.mp3"},
-		{ID: "applause_3", Name: "鼓掌3", File: "/audios/applause_3.mp3"},
-		{ID: "clapping", Name: "拍手", File: "/audios/clapping.mp3"},
-		{ID: "ovation", Name: "热烈掌声", File: "/audios/ovation.mp3"},
+		{ID: "applause_1", Name: "鼓掌1", File: "builtin:applause_1"},
+		{ID: "applause_2", Name: "鼓掌2", File: "builtin:applause_2"},
+		{ID: "applause_3", Name: "鼓掌3", File: "builtin:applause_3"},
+		{ID: "clapping", Name: "拍手", File: "builtin:clapping"},
+		{ID: "ovation", Name: "热烈掌声", File: "builtin:ovation"},
 
 		// 音乐庆祝
-		{ID: "fanfare_1", Name: "号角1", File: "/audios/fanfare_1.mp3"},
-		{ID: "fanfare_2", Name: "号角2", File: "/audios/fanfare_2.mp3"},
-		{ID: "trumpet", Name: "小号", File: "/audios/trumpet.mp3"},
-		{ID: "drums", Name: "鼓声", File: "/audios/drums.mp3"},
-		{ID: "orchestra", Name: "管弦乐", File: "/audios/orchestra.mp3"},
+		{ID: "fanfare_1", Name: "号角1", File: "builtin:fanfare_1"},
+		{ID: "fanfare_2", Name: "号角2", File: "builtin:fanfare_2"},
+		{ID: "trumpet", Name: "小号", File: "builtin:trumpet"},
+		{ID: "drums", Name: "鼓声", File: "builtin:drums"},
+		{ID: "orchestra", Name: "管弦乐", File: "builtin:orchestra"},
 
 		// 欢呼声变种
-		{ID: "hooray", Name: "万岁", File: "/audios/hooray.mp3"},
-		{ID: "yahoo", Name: "耶", File: "/audios/yahoo.mp3"},
-		{ID: "woohoo", Name: "呜呼", File: "/audios/woohoo.mp3"},
-		{ID: "yay", Name: "耶耶", File: "/audios/yay.mp3"},
-		{ID: "hurrah", Name: "万岁万岁", File: "/audios/hurrah.mp3"},
+		{ID: "hooray", Name: "万岁", File: "builtin:hooray"},
+		{ID: "yahoo", Name: "耶", File: "builtin:yahoo"},
+		{ID: "woohoo", Name: "呜呼", File: "builtin:woohoo"},
+		{ID: "yay", Name: "耶耶", File: "builtin:yay"},
+		{ID: "hurrah", Name: "万岁万岁", File: "builtin:hurrah"},
 
 		// 铃声变种
-		{ID: "bell_church", Name: "教堂钟声", File: "/audios/bell_church.mp3"},
-		{ID: "bell_wind", Name: "风铃", File: "/audios/bell_wind.mp3"},
-		{ID: "bell_dinner", Name: "晚餐铃", File: "/audios/bell_dinner.mp3"},
-		{ID: "chime", Name: "编钟", File: "/audios/chime.mp3"},
-		{ID: "gong", Name: "锣声", File: "/audios/gong.mp3"},
+		{ID: "bell_church", Name: "教堂钟声", File: "builtin:bell_church"},
+		{ID: "bell_wind", Name: "风铃", File: "builtin:bell_wind"},
+		{ID: "bell_dinner", Name: "晚餐铃", File: "builtin:bell_dinner"},
+		{ID: "chime", Name: "编钟", File: "builtin:chime"},
+		{ID: "gong", Name: "锣声", File: "builtin:gong"},
 
 		// 烟花爆竹
-		{ID: "fireworks_1", Name: "烟花1", File: "/audios/fireworks_1.mp3"},
-		{ID: "fireworks_2", Name: "烟花2", File: "/audios/fireworks_2.mp3"},
-		{ID: "fireworks_3", Name: "烟花3", File: "/audios/fireworks_3.mp3"},
-		{ID: "firecrackers", Name: "鞭炮", File: "/audios/firecrackers.mp3"},
-		{ID: "sparklers", Name: "仙女棒", File: "/audios/sparklers.mp3"},
+		{ID: "fireworks_1", Name: "烟花1", File: "builtin:fireworks_1"},
+		{ID: "fireworks_2", Name: "烟花2", File: "builtin:fireworks_2"},
+		{ID: "fireworks_3", Name: "烟花3", File: "builtin:fireworks_3"},
+		{ID: "firecrackers", Name: "鞭炮", File: "builtin:firecrackers"},
+		{ID: "sparklers", Name: "仙女棒", File: "builtin:sparklers"},
 
 		// 动物庆祝声
-		{ID: "rooster", Name: "公鸡报晓", File: "/audios/rooster.mp3"},
-		{ID: "bird_song", Name: "鸟儿歌唱", File: "/audios/bird_song.mp3"},
-		{ID: "dolphin", Name: "海豚叫声", File: "/audios/dolphin.mp3"},
-		{ID: "elephant", Name: "大象鸣叫", File: "/audios/elephant.mp3"},
-		{ID: "lion_roar", Name: "狮子咆哮", File: "/audios/lion_roar.mp3"},
+		{ID: "rooster", Name: "公鸡报晓", File: "builtin:rooster"},
+		{ID: "bird_song", Name: "鸟儿歌唱", File: "builtin:bird_song"},
+		{ID: "dolphin", Name: "海豚叫声", File: "builtin:dolphin"},
+		{ID: "elephant", Name: "大象鸣叫", File: "builtin:elephant"},
+		{ID: "lion_roar", Name: "狮子咆哮", File: "builtin:lion_roar"},
 
 		// 自然庆祝声
-		{ID: "thunder", Name: "雷声", File: "/audios/thunder.mp3"},
-		{ID: "rain_joy", Name: "喜雨", File: "/audios/rain_joy.mp3"},
-		{ID: "wind_chime", Name: "风声", File: "/audios/wind_chime.mp3"},
-		{ID: "ocean_wave", Name: "海浪", File: "/audios/ocean_wave.mp3"},
-		{ID: "waterfall", Name: "瀑布", File: "/audios/waterfall.mp3"},
+		{ID: "thunder", Name: "雷声", File: "builtin:thunder"},
+		{ID: "rain_joy", Name: "喜雨", File: "builtin:rain_joy"},
+		{ID: "wind_chime", Name: "风声", File: "builtin:wind_chime"},
+		{ID: "ocean_wave", Name: "海浪", File: "builtin:ocean_wave"},
+		{ID: "waterfall", Name: "瀑布", File: "builtin:waterfall"},
 
 		// 乐器独奏
-		{ID: "piano_joy", Name: "钢琴欢快", File: "/audios/piano_joy.mp3"},
-		{ID: "violin_celebration", Name: "小提琴庆祝", File: "/audios/violin_celebration.mp3"},
-		{ID: "guitar_happy", Name: "吉他欢乐", File: "/audios/guitar_happy.mp3"},
-		{ID: "flute_melody", Name: "长笛旋律", File: "/audios/flute_melody.mp3"},
-		{ID: "saxophone_jazz", Name: "萨克斯爵士", File: "/audios/saxophone_jazz.mp3"},
+		{ID: "piano_joy", Name: "钢琴欢快", File: "builtin:piano_joy"},
+		{ID: "violin_celebration", Name: "小提琴庆祝", File: "builtin:violin_celebration"},
+		{ID: "guitar_happy", Name: "吉他欢乐", File: "builtin:guitar_happy"},
+		{ID: "flute_melody", Name: "长笛旋律", File: "builtin:flute_melody"},
+		{ID: "saxophone_jazz", Name: "萨克斯爵士", File: "builtin:saxophone_jazz"},
 
 		// 传统中国音效
-		{ID: "guzheng", Name: "古筝", File: "/audios/guzheng.mp3"},
-		{ID: "erhu", Name: "二胡", File: "/audios/erhu.mp3"},
-		{ID: "pipa", Name: "琵琶", File: "/audios/pipa.mp3"},
-		{ID: "dizi", Name: "笛子", File: "/audios/dizi.mp3"},
-		{ID: "chinese_drum", Name: "中国鼓", File: "/audios/chinese_drum.mp3"},
+		{ID: "guzheng", Name: "古筝", File: "builtin:guzheng"},
+		{ID: "erhu", Name: "二胡", File: "builtin:erhu"},
+		{ID: "pipa", Name: "琵琶", File: "builtin:pipa"},
+		{ID: "dizi", Name: "笛子", File: "builtin:dizi"},
+		{ID: "chinese_drum", Name: "中国鼓", File: "builtin:chinese_drum"},
 
 		// 现代电子音效
-		{ID: "synth_celebration", Name: "合成器庆祝", File: "/audios/synth_celebration.mp3"},
-		{ID: "electronic_cheer", Name: "电子欢呼", File: "/audios/electronic_cheer.mp3"},
-		{ID: "digital_success", Name: "数字成功", File: "/audios/digital_success.mp3"},
-		{ID: "tech_achievement", Name: "科技成就", File: "/audios/tech_achievement.mp3"},
-		{ID: "cyber_victory", Name: "网络胜利", File: "/audios/cyber_victory.mp3"},
+		{ID: "synth_celebration", Name: "合成器庆祝", File: "builtin:synth_celebration"},
+		{ID: "electronic_cheer", Name: "电子欢呼", File: "builtin:electronic_cheer"},
+		{ID: "digital_success", Name: "数字成功", File: "builtin:digital_success"},
+		{ID: "tech_achievement", Name: "科技成就", File: "builtin:tech_achievement"},
+		{ID: "cyber_victory", Name: "网络胜利", File: "builtin:cyber_victory"},
 
 		// 游戏音效
-		{ID: "game_win", Name: "游戏胜利", File: "/audios/game_win.mp3"},
-		{ID: "coin_collect", Name: "收集金币", File: "/audios/coin_collect.mp3"},
-		{ID: "power_up", Name: "能量提升", File: "/audios/power_up.mp3"},
-		{ID: "bonus_round", Name: "奖励关卡", File: "/audios/bonus_round.mp3"},
-		{ID: "high_score", Name: "高分记录", File: "/audios/high_score.mp3"},
+		{ID: "game_win", Name: "游戏胜利", File: "builtin:game_win"},
+		{ID: "coin_collect", Name: "收集金币", File: "builtin:coin_collect"},
+		{ID: "power_up", Name: "能量提升", File: "builtin:power_up"},
+		{ID: "bonus_round", Name: "奖励关卡", File: "builtin:bonus_round"},
+		{ID: "high_score", Name: "高分记录", File: "builtin:high_score"},
 
 		// 办公庆祝
-		{ID: "office_cheer", Name: "办公室欢呼", File: "/audios/office_cheer.mp3"},
-		{ID: "meeting_success", Name: "会议成功", File: "/audios/meeting_success.mp3"},
-		{ID: "project_complete", Name: "项目完成", File: "/audios/project_complete.mp3"},
-		{ID: "deadline_met", Name: "按时完成", File: "/audios/deadline_met.mp3"},
-		{ID: "promotion", Name: "升职庆祝", File: "/audios/promotion.mp3"},
+		{ID: "office_cheer", Name: "办公室欢呼", File: "builtin:office_cheer"},
+		{ID: "meeting_success", Name: "会议成功", File: "builtin:meeting_success"},
+		{ID: "project_complete", Name: "项目完成", File: "builtin:project_complete"},
+		{ID: "deadline_met", Name: "按时完成", File: "builtin:deadline_met"},
+		{ID: "promotion", Name: "升职庆祝", File: "builtin:promotion"},
 
 		// 体育庆祝
-		{ID: "goal_scored", Name: "进球得分", File: "/audios/goal_scored.mp3"},
-		{ID: "touchdown", Name: "达阵", File: "/audios/touchdown.mp3"},
-		{ID: "home_run", Name: "本垒打", File: "/audios/home_run.mp3"},
-		{ID: "slam_dunk", Name: "扣篮", File: "/audios/slam_dunk.mp3"},
-		{ID: "race_finish", Name: "冲过终点", File: "/audios/race_finish.mp3"},
+		{ID: "goal_scored", Name: "进球得分", File: "builtin:goal_scored"},
+		{ID: "touchdown", Name: "达阵", File: "builtin:touchdown"},
+		{ID: "home_run", Name: "本垒打", File: "builtin:home_run"},
+		{ID: "slam_dunk", Name: "扣篮", File: "builtin:slam_dunk"},
+		{ID: "race_finish", Name: "冲过终点", File: "builtin:race_finish"},
 
 		// 学习成就
-		{ID: "graduation", Name: "毕业典礼", File: "/audios/graduation.mp3"},
-		{ID: "exam_pass", Name: "考试通过", File: "/audios/exam_pass.mp3"},
-		{ID: "scholarship", Name: "获得奖学金", File: "/audios/scholarship.mp3"},
-		{ID: "degree_earned", Name: "获得学位", File: "/audios/degree_earned.mp3"},
-		{ID: "knowledge_gained", Name: "知识获得", File: "/audios/knowledge_gained.mp3"},
+		{ID: "graduation", Name: "毕业典礼", File: "builtin:graduation"},
+		{ID: "exam_pass", Name: "考试通过", File: "builtin:exam_pass"},
+		{ID: "scholarship", Name: "获得奖学金", File: "builtin:scholarship"},
+		{ID: "degree_earned", Name: "获得学位", File: "builtin:degree_earned"},
+		{ID: "knowledge_gained", Name: "知识获得", File: "builtin:knowledge_gained"},
 
 		// 爱情庆祝
-		{ID: "wedding_bells", Name: "婚礼钟声", File: "/audios/wedding_bells.mp3"},
-		{ID: "love_song", Name: "爱情歌曲", File: "/audios/love_song.mp3"},
-		{ID: "romantic_melody", Name: "浪漫旋律", File: "/audios/romantic_melody.mp3"},
-		{ID: "heart_beat", Name: "心跳声", File: "/audios/heart_beat.mp3"},
-		{ID: "kiss_sound", Name: "亲吻声", File: "/audios/kiss_sound.mp3"},
+		{ID: "wedding_bells", Name: "婚礼钟声", File: "builtin:wedding_bells"},
+		{ID: "love_song", Name: "爱情歌曲", File: "builtin:love_song"},
+		{ID: "romantic_melody", Name: "浪漫旋律", File: "builtin:romantic_melody"},
+		{ID: "heart_beat", Name: "心跳声", File: "builtin:heart_beat"},
+		{ID: "kiss_sound", Name: "亲吻声", File: "builtin:kiss_sound"},
 
 		// 财富庆祝
-		{ID: "money_rain", Name: "金钱雨", File: "/audios/money_rain.mp3"},
-		{ID: "cash_register", Name: "收银机", File: "/audios/cash_register.mp3"},
-		{ID: "jackpot", Name: "大奖", File: "/audios/jackpot.mp3"},
-		{ID: "lottery_win", Name: "彩票中奖", File: "/audios/lottery_win.mp3"},
-		{ID: "treasure_found", Name: "发现宝藏", File: "/audios/treasure_found.mp3"},
+		{ID: "money_rain", Name: "金钱雨", File: "builtin:money_rain"},
+		{ID: "cash_register", Name: "收银机", File: "builtin:cash_register"},
+		{ID: "jackpot", Name: "大奖", File: "builtin:jackpot"},
+		{ID: "lottery_win", Name: "彩票中奖", File: "builtin:lottery_win"},
+		{ID: "treasure_found", Name: "发现宝藏", File: "builtin:treasure_found"},
 
 		// 科技创新
-		{ID: "rocket_launch", Name: "火箭发射", File: "/audios/rocket_launch.mp3"},
-		{ID: "satellite_beep", Name: "卫星信号", File: "/audios/satellite_beep.mp3"},
-		{ID: "robot_cheer", Name: "机器人欢呼", File: "/audios/robot_cheer.mp3"},
-		{ID: "ai_success", Name: "AI成功", File: "/audios/ai_success.mp3"},
-		{ID: "innovation_sound", Name: "创新音效", File: "/audios/innovation_sound.mp3"},
+		{ID: "rocket_launch", Name: "火箭发射", File: "builtin:rocket_launch"},
+		{ID: "satellite_beep", Name: "卫星信号", File: "builtin:satellite_beep"},
+		{ID: "robot_cheer", Name: "机器人欢呼", File: "builtin:robot_cheer"},
+		{ID: "ai_success", Name: "AI成功", File: "builtin:ai_success"},
+		{ID: "innovation_sound", Name: "创新音效", File: "builtin:innovation_sound"},
 
 		// 季节庆祝
-		{ID: "spring_bloom", Name: "春天绽放", File: "/audios/spring_bloom.mp3"},
-		{ID: "summer_joy", Name: "夏日欢乐", File: "/audios/summer_joy.mp3"},
-		{ID: "autumn_harvest", Name: "秋收", File: "/audios/autumn_harvest.mp3"},
-		{ID: "winter_wonder", Name: "冬日奇迹", File: "/audios/winter_wonder.mp3"},
-		{ID: "season_change", Name: "季节变换", File: "/audios/season_change.mp3"},
+		{ID: "spring_bloom", Name: "春天绽放", File: "builtin:spring_bloom"},
+		{ID: "summer_joy", Name: "夏日欢乐", File: "builtin:summer_joy"},
+		{ID: "autumn_harvest", Name: "秋收", File: "builtin:autumn_harvest"},
+		{ID: "winter_wonder", Name: "冬日奇迹", File: "builtin:winter_wonder"},
+		{ID: "season_change", Name: "季节变换", File: "builtin:season_change"},
 	}
 }
 
@@ -310,7 +335,7 @@ func GetDefaultSpeechTemplates() []string {
 
 // ValidateAlertType 验证提醒类型
 func (ma *MetricAlert) ValidateAlertType() bool {
-	validTypes := []string{"speech", "audio"}
+	validTypes := []string{"speech", "audio", "visual", "browser_ping", "toast"}
 	for _, validType := range validTypes {
 		if ma.AlertType == validType {
 			return true
@@ -319,9 +344,125 @@ func (ma *MetricAlert) ValidateAlertType() bool {
 	return false
 }
 
+// InCooldown 报告该提醒在 now 时刻是否处于静默期。
+// 静默期从「上一次真正产出动作」开始计算，而不是从最后一次尝试计算，
+// 这样持续触发但被抑制的提醒不会把静默期无限往后推。
+func (ma *MetricAlert) InCooldown(now time.Time) bool {
+	if ma.CooldownMinutes <= 0 || ma.LastTriggeredAt == nil {
+		return false
+	}
+	return now.Before(ma.LastTriggeredAt.Add(time.Duration(ma.CooldownMinutes) * time.Minute))
+}
+
+// 触发条件类型常量（与前端表单、产品通知共用同一套取值）
+const (
+	TriggerConditionTypeAny      = "any"
+	TriggerConditionTypeAbsolute = "absolute"
+	TriggerConditionTypeRelative = "relative"
+	TriggerConditionTypeDecrease = "decrease"
+	TriggerConditionTypeCompare  = "compare"
+
+	TriggerCompareLT = "lt"
+	TriggerCompareGT = "gt"
+)
+
+// 事件类型常量（ScreenEvent.EventType）
+const (
+	EventTypeMetricIncrease = "metric_increase"
+	EventTypeMetricDecrease = "metric_decrease"
+	EventTypeMetricUpdate   = "metric_update"
+)
+
+// EvaluateTriggerCondition 是「一次指标变化是否触发某个条件」的唯一实现。
+// 指标提醒（MetricAlert）与产品通知（ProductNotification）都走这里，
+// 不再各写一份，避免 absolute/relative/any 在两条链路上判定不一致。
+// 返回是否触发与原因；条件 JSON 非法时返回错误，调用方按「不触发」处理。
+func EvaluateTriggerCondition(conditionJSON string, oldValue, newValue float64) (bool, string, error) {
+	if strings.TrimSpace(conditionJSON) == "" {
+		return newValue > oldValue, "任意正向变化", nil
+	}
+	var c TriggerCondition
+	if err := json.Unmarshal([]byte(conditionJSON), &c); err != nil {
+		return false, "", err
+	}
+	triggered, reason := c.Evaluate(oldValue, newValue)
+	return triggered, reason, nil
+}
+
+// Evaluate 对一次变化求值。返回 (是否触发, 人类可读原因)。
+func (c TriggerCondition) Evaluate(oldValue, newValue float64) (bool, string) {
+	change := newValue - oldValue
+
+	switch c.Type {
+	case "", TriggerConditionTypeAny:
+		if change > 0 {
+			return true, "任意正向变化"
+		}
+		return false, "无正向变化"
+	case TriggerConditionTypeDecrease:
+		if change < 0 {
+			return true, "任意负向变化"
+		}
+		return false, "无负向变化"
+	case TriggerConditionTypeAbsolute:
+		if change >= c.Threshold {
+			return true, "变化量达到阈值"
+		}
+		return false, "变化量未达阈值"
+	case TriggerConditionTypeRelative:
+		if oldValue == 0 {
+			triggered := change > 0
+			return triggered, "基准值为 0，按正向变化判定"
+		}
+		percent := (change / oldValue) * 100
+		if percent >= c.Threshold {
+			return true, "变化百分比达到阈值"
+		}
+		return false, "变化百分比未达阈值"
+	case TriggerConditionTypeCompare:
+		// 数值阈值是「跨过阈值」而不是「处于阈值某侧」：
+		// 只按当前值判定的话，保持在阈值以上（或以下）期间每次上报都会再响一次，
+		// 阈值提醒会变成持续的噪音。这里用边沿触发：必须从另一侧跨过来才命中。
+		// 旧值恰好等于阈值时以「已在阈值上」为准，不重复触发。
+		switch c.Compare {
+		case TriggerCompareLT:
+			if newValue < c.Threshold && oldValue >= c.Threshold {
+				return true, "当前值向下跨过阈值"
+			}
+			if newValue < c.Threshold {
+				return false, "当前值持续低于阈值（未再次跨过）"
+			}
+			return false, "当前值未低于阈值"
+		case TriggerCompareGT:
+			if newValue > c.Threshold && oldValue <= c.Threshold {
+				return true, "当前值向上跨过阈值"
+			}
+			if newValue > c.Threshold {
+				return false, "当前值持续高于阈值（未再次跨过）"
+			}
+			return false, "当前值未高于阈值"
+		default:
+			return false, "compare 条件缺少比较方向"
+		}
+	default:
+		return false, "未知触发条件类型"
+	}
+}
+
+// IsTriggerConditionTypeValid 供保存时的校验使用。
+func IsTriggerConditionTypeValid(t string) bool {
+	switch t {
+	case "", TriggerConditionTypeAny, TriggerConditionTypeAbsolute,
+		TriggerConditionTypeRelative, TriggerConditionTypeDecrease,
+		TriggerConditionTypeCompare:
+		return true
+	}
+	return false
+}
+
 // ValidateAudioType 验证音频类型
 func (ma *MetricAlert) ValidateAudioType() bool {
-	validTypes := []string{"builtin", "custom"}
+	validTypes := []string{"builtin", "custom", "subtle", "notice", "celebrate"}
 	for _, validType := range validTypes {
 		if ma.AudioType == validType {
 			return true

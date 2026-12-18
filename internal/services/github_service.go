@@ -120,24 +120,27 @@ func (s *GitHubService) convertStatsToRepo(owner, repoName, fullName string, sta
 		FullName: fullName,
 	}
 
-	// 安全地提取各种字段
-	if stars, ok := stats["stars"].(float64); ok {
-		repo.Stars = int(stars)
+	// 安全地提取各种字段。
+	// 注意：GitHubClient.GetRepoStats 中 issues / pull_requests 是 int 类型，
+	// 而 JSON 解码后的 stars / forks / watchers / size 是 float64 类型，
+	// 因此这里必须同时兼容 int 与 float64，否则 issues / PR 恒为 0。
+	if stars, ok := statsInt(stats["stars"]); ok {
+		repo.Stars = stars
 	}
-	if forks, ok := stats["forks"].(float64); ok {
-		repo.Forks = int(forks)
+	if forks, ok := statsInt(stats["forks"]); ok {
+		repo.Forks = forks
 	}
-	if watchers, ok := stats["watchers"].(float64); ok {
-		repo.Watchers = int(watchers)
+	if watchers, ok := statsInt(stats["watchers"]); ok {
+		repo.Watchers = watchers
 	}
-	if issues, ok := stats["issues"].(float64); ok {
-		repo.Issues = int(issues)
+	if issues, ok := statsInt(stats["issues"]); ok {
+		repo.Issues = issues
 	}
-	if pullReqs, ok := stats["pull_requests"].(float64); ok {
-		repo.PullReqs = int(pullReqs)
+	if pullReqs, ok := statsInt(stats["pull_requests"]); ok {
+		repo.PullReqs = pullReqs
 	}
-	if size, ok := stats["size"].(float64); ok {
-		repo.Size = int(size)
+	if size, ok := statsInt(stats["size"]); ok {
+		repo.Size = size
 	}
 	if description, ok := stats["description"].(string); ok {
 		repo.Description = description
@@ -173,6 +176,27 @@ func (s *GitHubService) convertStatsToRepo(owner, repoName, fullName string, sta
 	}
 
 	return repo
+}
+
+// statsInt 将 GitHub API 返回的数值字段安全转换为 int。
+// GitHub API 的 JSON 数字解码为 float64，但 GitHubClient.GetRepoStats 中
+// issues / pull_requests 来自搜索结果，是 int 类型。此前只接受 float64
+// 会导致这些值被静默丢弃（仓库的 Issues / PullReqs 恒为 0）。
+func statsInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int(n), true
+	case float32:
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case int32:
+		return int(n), true
+	default:
+		return 0, false
+	}
 }
 
 // saveRepoHistory 保存仓库历史记录
@@ -329,6 +353,9 @@ func (s *GitHubService) FetchRepoInfoWithUserToken(repoURL string, productID uin
 
 		// 创建无Token的GitHub服务来访问公开API
 		noTokenService := NewGitHubService("")
+		if githubAPIBaseURLForTest != "" {
+			noTokenService.client.BaseURL = githubAPIBaseURLForTest
+		}
 		return noTokenService.FetchRepoInfo(repoURL)
 	}
 
@@ -340,11 +367,17 @@ func (s *GitHubService) FetchRepoInfoWithUserToken(repoURL string, productID uin
 
 		// 创建无Token的GitHub服务来访问公开API
 		noTokenService := NewGitHubService("")
+		if githubAPIBaseURLForTest != "" {
+			noTokenService.client.BaseURL = githubAPIBaseURLForTest
+		}
 		return noTokenService.FetchRepoInfo(repoURL)
 	}
 
 	// 使用用户Token创建新的GitHub服务
 	userGitHubService := NewGitHubService(decryptedToken)
+	if githubAPIBaseURLForTest != "" {
+		userGitHubService.client.BaseURL = githubAPIBaseURLForTest
+	}
 
 	// 记录Token使用
 	startTime := time.Now()
@@ -397,6 +430,9 @@ func (s *GitHubService) RefreshRepoInfoWithUserToken(repoURL string, productID u
 
 	// 使用用户Token创建新的GitHub服务
 	userGitHubService := NewGitHubService(decryptedToken)
+	if githubAPIBaseURLForTest != "" {
+		userGitHubService.client.BaseURL = githubAPIBaseURLForTest
+	}
 
 	// 记录Token使用
 	startTime := time.Now()

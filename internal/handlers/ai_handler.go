@@ -3,6 +3,7 @@ package handlers
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
@@ -26,12 +27,14 @@ func NewAIHandler() *AIHandler {
 
 // GetPublicStatus 告知前端是否展示「AI 助手」入口。公开访问。
 // 只返回启用状态与模型名，不暴露 Base URL / 提示词 / 密钥。
+// tools 只列可执行（写）工具：只读数据是后端注入的，列出来会让前端引导误以为
+// 用户可以「让 AI 去查询」。
 func (h *AIHandler) GetPublicStatus(c *gin.Context) {
 	enabled, model := h.aiSetting.PublicInfo()
 	c.JSON(http.StatusOK, gin.H{
 		"enabled": enabled,
 		"model":   model,
-		"tools":   services.AvailableTools(),
+		"tools":   services.WritableTools(),
 	})
 }
 
@@ -178,4 +181,23 @@ func currentJWTUser(c *gin.Context) (models.User, error) {
 		return models.User{}, errors.New("用户信息格式错误")
 	}
 	return user, nil
+}
+
+// AdminGetUsage 返回近 N 天的 AI 调用用量摘要（管理员看板）。
+//
+// 只统计「次数/token/失败率/延迟」，不返回 prompt 或 response 正文：
+// 那些内容里有用户的产品信息与对话记录。
+func (h *AIHandler) AdminGetUsage(c *gin.Context) {
+	days := 7
+	if v := c.Query("days"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 90 {
+			days = n
+		}
+	}
+	summary, err := services.AIUsageSummary(days)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取 AI 用量失败"})
+		return
+	}
+	c.JSON(http.StatusOK, summary)
 }

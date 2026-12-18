@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/config"
@@ -72,7 +74,7 @@ func (s *MetricService) GetProductMetricsWithLatestData(productID uint) ([]model
 	for i := range metrics {
 		var latestReport models.MetricReport
 		err := database.DB.Where("metric_id = ?", metrics[i].ID).
-			Order("created_at DESC").
+			Order("created_at DESC, id DESC").
 			First(&latestReport).Error
 
 		if err == nil {
@@ -87,95 +89,159 @@ func (s *MetricService) GetProductMetricsWithLatestData(productID uint) ([]model
 	return metrics, nil
 }
 
-// AudioConfig 音频配置结构
-type AudioConfig struct {
-	AudioFile  string `json:"audio_file"`
-	AudioType  string `json:"audio_type"` // builtin, custom
-	AlertType  string `json:"alert_type"` // speech, audio
-	SpeechText string `json:"speech_text"`
-	VoiceType  string `json:"voice_type"`
-	HasCustom  bool   `json:"has_custom"` // 是否有自定义配置
+// alertPlansResult 一次变化的触发求值结果：动作计划 + 可落库的判定摘要。
+type alertPlansResult struct {
+	Plans   []*models.AlertPlan
+	Outcome models.TriggerOutcome
 }
 
-// getAudioConfigForMetric 获取指标的音频配置
-func (s *MetricService) getAudioConfigForMetric(metricID uint, change, oldValue, newValue float64) *AudioConfig {
-	// 获取该指标的所有启用的提醒配置
+// getAlertPlansForMetric 产出该指标本次变化要触发的全部「事件动作计划」。
+// 引擎只负责「是否触发」，动作内容由提醒配置决定；新增响应方式只扩动作类型。
+//
+// 「配了提醒但本次没命中阈值」与「根本没配提醒」是两件事：
+//   - 前者说明用户明确表达了「只在满足条件时出声」，必须保持安静，
+//     否则阈值形同虚设（此前这里无条件兜底播报，配了 absolute 阈值也会每次都响）。
+//   - 后者才是「什么都没配」，用指标名兜底播报，避免大屏完全哑掉。
+func (s *MetricService) getAlertPlansForMetric(metric *models.Metric, change, oldValue, newValue float64) alertPlansResult {
 	alertService := NewMetricAlertService()
-	alerts, err := alertService.GetAlertsByMetricID(metricID)
+	result := alertPlansResult{}
+	alerts, err := alertService.GetAlertsByMetricID(metric.ID)
 	if err != nil {
-		// 如果获取失败，返回默认配置
-		return s.getDefaultAudioConfig(metricID)
+		// 读不到配置时不猜测用户意图，宁可不响也不误响。
+		result.Outcome = models.TriggerOutcome{Status: models.TriggerStatusConfigError}
+		return result
 	}
 
-	// 查找符合触发条件的提醒配置
-	for _, alert := range alerts {
+	ctx := models.AlertActionContext{
+		Title: changeTitle(metric.Name, change),
+		Body:  changeBody(metric.Name, oldValue, newValue),
+	}
+	pct := changePercent(oldValue, newValue)
+	// 变量只算一次：此前每条命中的提醒都重新查一次 metric + product。
+	variables := s.createAlertVariablesForMetric(metric, newValue, change, pct)
+
+	plans := make([]*models.AlertPlan, 0, len(alerts))
+	configured := 0
+	outcome := models.TriggerOutcome{}
+	for i := range alerts {
+		alert := &alerts[i]
 		if !alert.Enabled {
 			continue
 		}
+		configured++
+		outcome.Evaluated++
 
-		// 检查触发条件
-		triggered, err := alertService.CheckTriggerCondition(alert.TriggerCondition, newValue, oldValue)
-		if err != nil || !triggered {
+		// 静默期内不产出动作：GitHub 每 5 分钟同步一次，增长提醒会持续触发。
+		if alert.InCooldown(time.Now()) {
+			outcome.Suppressed = append(outcome.Suppressed, alert.Name)
 			continue
 		}
 
-		// 找到符合条件的提醒配置
-		config := &AudioConfig{
-			AlertType: alert.AlertType,
-			HasCustom: true,
+		triggered, err := alertService.CheckTriggerCondition(alert.TriggerCondition, newValue, oldValue)
+		if err != nil || !triggered {
+			outcome.NotMatched = append(outcome.NotMatched, alert.Name)
+			continue
 		}
 
-		if alert.AlertType == "speech" {
-			// 语音播报 - 替换变量
-			variables := s.createAlertVariables(metricID, newValue, change)
-			config.SpeechText = alertService.ReplaceVariables(alert.SpeechText, variables)
-			config.VoiceType = alert.VoiceType
-		} else if alert.AlertType == "audio" {
-			// 音频播放
-			config.AudioFile = alert.AudioFile
-			config.AudioType = alert.AudioType
+		plan := &models.AlertPlan{ID: alert.ID, Source: alert.Name}
+		speechText := ""
+		if alert.SpeechText != "" {
+			speechText = alertService.ReplaceVariables(alert.SpeechText, variables)
 		}
-
-		return config
+		actionCtx := ctx
+		actionCtx.SpeechText = speechText
+		plan.Append(models.ActionFromAlert(alert, actionCtx)...)
+		if plan.HasActions() {
+			plans = append(plans, plan)
+		}
 	}
 
-	// 没有找到自定义配置，返回默认配置
-	return s.getDefaultAudioConfig(metricID)
+	if len(plans) > 0 {
+		// 只给真正产出了动作的提醒刷新静默期，被抑制的继续沿用旧时间。
+		alertService.MarkTriggered(plans, time.Now())
+		outcome.Status = models.TriggerStatusFired
+		for _, p := range plans {
+			if p.Source != "" {
+				outcome.Fired = append(outcome.Fired, p.Source)
+			}
+			outcome.ActionCount += len(p.Actions)
+		}
+		result.Plans = plans
+		result.Outcome = outcome
+		return result
+	}
+
+	if configured > 0 {
+		// 配了提醒：本次没有命中（或全部处于静默期），保持安静。
+		// 状态写清「没命中」还是「被静默期抑制」，事件详情里能直接回答「为什么没响」。
+		if len(outcome.Suppressed) > 0 {
+			outcome.Status = models.TriggerStatusCooldown
+			log.Printf("提醒处于静默期，已抑制: metric=%d", metric.ID)
+		} else {
+			outcome.Status = models.TriggerStatusNotMatched
+		}
+		result.Outcome = outcome
+		return result
+	}
+
+	// 没配任何启用的提醒：兜底播报，状态记为 fallback。
+	fb := s.fallbackPlans(metric, change)
+	if len(fb) > 0 {
+		outcome.Status = models.TriggerStatusFallback
+		for _, p := range fb {
+			outcome.ActionCount += len(p.Actions)
+		}
+	}
+	result.Plans = fb
+	result.Outcome = outcome
+	return result
 }
 
-// getDefaultAudioConfig 获取默认音频配置
-func (s *MetricService) getDefaultAudioConfig(metricID uint) *AudioConfig {
-	// 获取指标的默认音频文件
-	var metric models.Metric
-	if err := database.DB.First(&metric, metricID).Error; err != nil {
-		return &AudioConfig{
-			AudioFile: "",
-			AudioType: "builtin",
-			AlertType: "audio",
-			HasCustom: false,
-		}
+// fallbackPlans 没配任何提醒时用指标名拼一句兜底播报。
+func (s *MetricService) fallbackPlans(metric *models.Metric, change float64) []*models.AlertPlan {
+	if metric == nil {
+		return nil
 	}
-
-	return &AudioConfig{
-		AudioFile: metric.AudioFile,
-		AudioType: "builtin",
-		AlertType: "audio",
-		HasCustom: false,
+	actions := models.FallbackAction(metric.Name, change, defaultVoiceType)
+	if len(actions) == 0 {
+		return nil
 	}
+	return []*models.AlertPlan{{Actions: actions}}
 }
 
-// createAlertVariables 创建提醒变量
-func (s *MetricService) createAlertVariables(metricID uint, currentValue, changeValue float64) models.AlertVariables {
-	// 获取指标信息
+// changeTitle/changeBody 给通知类动作用的默认文案
+func changeTitle(metricName string, change float64) string {
+	if change > 0 {
+		return metricName + " 增长了 " + models.FormatChange(change)
+	}
+	return metricName + " 下降了 " + models.FormatChange(-change)
+}
+
+func changeBody(metricName string, oldValue, newValue float64) string {
+	return metricName + " 从 " + models.FormatChange(oldValue) + " 增长到 " + models.FormatChange(newValue)
+}
+
+// defaultVoiceType 兜底播报使用的音色 ID，前端会按语言匹配近似的声音。
+const defaultVoiceType = "zh-CN-XiaoxiaoNeural"
+
+// createAlertVariables 创建提醒变量。metricID 版本保留给外部调用；
+// 分发链路已在内存里持有 metric，走 createAlertVariablesForMetric 避免重复查询。
+func (s *MetricService) createAlertVariables(metricID uint, currentValue, changeValue, changePercent float64) models.AlertVariables {
 	var metric models.Metric
 	database.DB.Preload("Product").First(&metric, metricID)
+	return s.createAlertVariablesForMetric(&metric, currentValue, changeValue, changePercent)
+}
 
+// createAlertVariablesForMetric 用已加载的 metric（含 Product）填充播报变量。
+func (s *MetricService) createAlertVariablesForMetric(metric *models.Metric, currentValue, changeValue, changePercent float64) models.AlertVariables {
 	variables := models.AlertVariables{
-		MetricName:   metric.Name,
-		ProductName:  "",
-		CurrentValue: currentValue,
-		ChangeValue:  changeValue,
-		Timestamp:    time.Now().Format("2006-01-02 15:04:05"),
+		MetricName:    metric.Name,
+		ProductName:   "",
+		CurrentValue:  currentValue,
+		ChangeValue:   changeValue,
+		ChangePercent: changePercent,
+		Unit:          metric.Unit,
+		Timestamp:     time.Now().Format("2006-01-02 15:04:05"),
 	}
 
 	// 如果有产品信息，添加产品名称
@@ -206,9 +272,20 @@ func (s *MetricService) createAlertVariables(metricID uint, currentValue, change
 }
 
 func (s *MetricService) ReportMetric(report *models.MetricReport) error {
-	// 获取上一次的报告来计算变化量
+	// 同一指标的「查上一条 → 写本条 → 算变化 → 分发」必须串行。
+	// 否则两条并发上报（例如 GitHub webhook 与定时同步撞上）会读到同一条旧报告，
+	// 得到相同的变化量，同一进度增长被响应两次。锁只覆盖内存临界区，
+	// 单实例内即可保证顺序；多实例部署不构成问题（生产为单容器）。
+	m := metricReportKeyMutex(report.MetricID)
+	m.Lock()
+	defer m.Unlock()
+
+	// 获取上一次的报告来计算变化量。
+	// 用 created_at + id 双键排序：MySQL 的 DATETIME 只到秒级，同一秒内的两条上报
+	// 仅按 created_at 排序结果不确定，可能把「刚写入的那条」当成旧值，变化量算成 0。
 	var lastReport models.MetricReport
-	if err := database.DB.Where("metric_id = ?", report.MetricID).Order("created_at DESC").First(&lastReport).Error; err == nil {
+	if err := database.DB.Where("metric_id = ?", report.MetricID).
+		Order("created_at DESC, id DESC").First(&lastReport).Error; err == nil {
 		report.Change = report.Value - lastReport.Value
 	} else {
 		report.Change = 0
@@ -219,41 +296,83 @@ func (s *MetricService) ReportMetric(report *models.MetricReport) error {
 		return err
 	}
 
-	// 获取指标信息用于WebSocket通知
+	// 获取指标信息用于事件分发与WebSocket通知
 	var metric models.Metric
 	if err := database.DB.First(&metric, report.MetricID).Error; err != nil {
 		// 如果获取指标信息失败，仍然返回成功（数据已保存）
 		return nil
 	}
 
-	// 创建screen event（如果有变化）
+	s.dispatchReport(&metric, report)
+	return nil
+}
+
+// metricReportKeyMutex 返回按指标 ID 分片的互斥锁（16384 个分片，避免 map 无限增长）。
+var metricReportLocks = make([]sync.Mutex, 16384)
+
+func metricReportKeyMutex(metricID uint) *sync.Mutex {
+	return &metricReportLocks[metricID%uint(len(metricReportLocks))]
+}
+
+// reportUserIDForProduct 返回系统上报（定时同步 / HTTP 拉取 / Push webhook）应记在谁名下。
+//
+// 历史上这些路径把 user_id 写死成 1，但建库时 1 号用户通常是 Guest（游客）。
+// 「游客数据重置任务」按 user_id 清理上报，于是每天零点都会删掉真实产品的历史曲线
+// （2026-12-18 线上实测删掉了 107 条真实数据，所有拉取指标的趋势从此为空）。
+// 记到产品 owner 名下，归属与租户语义都正确；查到产品失败时才退回历史行为。
+func ReportUserIDForProduct(productID uint) uint {
+	if productID == 0 {
+		return 1
+	}
+	var product models.Product
+	if err := database.DB.Select("owner_id").Where("id = ?", productID).First(&product).Error; err != nil || product.OwnerID == 0 {
+		return 1
+	}
+	return product.OwnerID
+}
+
+// DispatchMetricReport 在报告已经落库的前提下，按产品当前配置分发「事件 → 动作」。
+// GitHub webhook 等已经自己写库的入口用它复用同一条链路，避免各写一套
+// 「查找指标 → 建事件 → 广播 → 通知」的重复实现。
+func (s *MetricService) DispatchMetricReport(metric *models.Metric, report *models.MetricReport) {
+	if metric == nil || report == nil {
+		return
+	}
+	s.dispatchReport(metric, report)
+}
+
+// dispatchReport 上报后的统一分发：建档事件、广播指标更新、扇出外部通知。
+func (s *MetricService) dispatchReport(metric *models.Metric, report *models.MetricReport) {
+	// 指标被禁用后不再产生事件与通知，只有原始数据继续入库。
+	if !metric.Enabled {
+		return
+	}
+
+	// 播报模板里的 ${product_name} 需要产品名；调用方（GitHub webhook / 手动同步）
+	// 传来的 metric 不一定带关联产品，这里按需补一次，避免每条提醒各查一次。
+	if metric.Product.ID == 0 {
+		var product models.Product
+		if err := database.DB.First(&product, metric.ProductID).Error; err == nil {
+			metric.Product = product
+		}
+	}
+
+	oldValue := report.Value - report.Change
+
+	// 指标变化时建大屏事件并携带动作。
 	if report.Change != 0 {
-		screenEventService := NewScreenEventService()
-		oldValue := report.Value - report.Change
-		eventType := "metric_update"
+		eventType := models.EventTypeMetricUpdate
 		if report.Change > 0 {
-			eventType = "metric_increase"
+			eventType = models.EventTypeMetricIncrease
 		} else {
-			eventType = "metric_decrease"
+			eventType = models.EventTypeMetricDecrease
 		}
 
-		// 检查是否有自定义的语音提醒配置
-		audioConfig := s.getAudioConfigForMetric(report.MetricID, report.Change, oldValue, report.Value)
-
-		// 转换为map以避免循环依赖
-		var configInterface interface{}
-		if audioConfig != nil {
-			configInterface = map[string]interface{}{
-				"alert_type":  audioConfig.AlertType,
-				"audio_file":  audioConfig.AudioFile,
-				"audio_type":  audioConfig.AudioType,
-				"speech_text": audioConfig.SpeechText,
-				"voice_type":  audioConfig.VoiceType,
-				"has_custom":  audioConfig.HasCustom,
-			}
-		}
-
-		err := screenEventService.CreateScreenEventWithAudioConfig(
+		// 命中本指标的提醒配置。全部命中项都会下发，前端按顺序播放；
+		// 一条都没配时用指标名拼一句兜底播报，避免大屏完全哑掉；配了但未命中则保持安静。
+		// Outcome 一并落库：事件详情要能解释「这次为什么响 / 为什么没响」。
+		result := s.getAlertPlansForMetric(metric, report.Change, oldValue, report.Value)
+		if err := NewScreenEventService().CreateScreenEventWithOutcome(
 			metric.ProductID,
 			report.MetricID,
 			eventType,
@@ -261,36 +380,50 @@ func (s *MetricService) ReportMetric(report *models.MetricReport) error {
 			oldValue,
 			report.Value,
 			report.Change,
-			configInterface,
-		)
-		if err != nil {
+			result.Plans,
+			&result.Outcome,
+		); err != nil {
 			// 记录错误但不影响主流程
-			fmt.Printf("创建screen event失败: %v\n", err)
+			log.Printf("创建screen event失败: %v", err)
 		}
 	}
 
-	// 发送WebSocket通知
+	// 发送WebSocket通知。这里只发指标数据本身：动作（声音/语音/视觉/通知）
+	// 已随上面的 screen_event 下发，前端若在 metric_update 上再播一次，
+	// 同一次变化会响两遍。
 	if GlobalWebSocketBroadcaster != nil {
 		updateMsg := map[string]interface{}{
-			"type":        "metric_update",
-			"metric_id":   report.MetricID,
-			"metric_name": metric.Name,
-			"new_value":   report.Value,
-			"change":      report.Change,
-			"message":     report.Message,
-			"timestamp":   report.CreatedAt,
+			"type":           "metric_update",
+			"metric_id":      report.MetricID,
+			"product_id":     metric.ProductID,
+			"metric_name":    metric.Name,
+			"old_value":      oldValue,
+			"new_value":      report.Value,
+			"change":         report.Change,
+			"change_percent": changePercent(oldValue, report.Value),
+			"message":        report.Message,
+			"timestamp":      report.CreatedAt,
 		}
 
 		GlobalWebSocketBroadcaster(metric.ProductID, updateMsg)
 	}
 
-	// 发送外部通知（如果有变化）- 使用新的通知评估器
+	// 发送外部通知（如果有变化）。异步执行，避免渠道超时阻塞上报请求；
+	// 失败由 retry_worker 兜底重试。
 	if report.Change != 0 {
-		// 使用新的通知评估器，支持触发条件、静默期、重试等功能
-		SendMetricChangeNotifications(metric, report)
+		SendMetricChangeNotificationsAsync(*metric, report)
 	}
+}
 
-	return nil
+// changePercent 变化百分比，基准为 0 而新值有增长时按 100 处理，供前端展示。
+func changePercent(oldValue, newValue float64) float64 {
+	if oldValue == 0 {
+		if newValue > 0 {
+			return 100
+		}
+		return 0
+	}
+	return ((newValue - oldValue) / oldValue) * 100
 }
 
 func (s *MetricService) GetMetricHistory(metricID uint, days int) ([]models.MetricReport, error) {
@@ -362,8 +495,18 @@ func (s *MetricService) DeleteMetric(metricID uint) error {
 
 	// 注意：HTTP Pull任务现在由统一的批量任务处理，不再为每个指标单独管理任务
 
-	// 删除指标
-	return database.DB.Delete(&models.Metric{}, metricID).Error
+	// 在同一事务里连带软删除该指标的提醒：只删指标会把提醒留成孤儿，
+	// 它们还挂在已不存在的 metric_id 上，产品页的提醒计数与清理脚本都会看到它们。
+	tx := database.DB.Begin()
+	if err := tx.Where("metric_id = ?", metricID).Delete(&models.MetricAlert{}).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+	if err := tx.Delete(&models.Metric{}, metricID).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit().Error
 }
 
 // ToggleMetricStatus 切换指标状态（启用/禁用）
@@ -518,6 +661,15 @@ func (s *MetricService) processHttpApiMetricConfig(metric *models.Metric) error 
 	// 检查是否是推送模式
 	mode, exists := metricConfig["mode"]
 	if !exists || mode != "push" {
+		// 拉取模式：在保存时先做一次 SSRF 校验，尽早拒绝内网/本机地址，
+		// 而不是等到定时拉取时才发现（拉取路径本身也会再校验一次）。
+		if mode == "pull" {
+			if apiURL, ok := metricConfig["apiUrl"].(string); ok && apiURL != "" {
+				if err := validatePullURL(apiURL); err != nil {
+					return fmt.Errorf("无效的拉取地址: %v", err)
+				}
+			}
+		}
 		return nil // 不是推送模式，不需要处理
 	}
 
@@ -532,9 +684,26 @@ func (s *MetricService) processHttpApiMetricConfig(metric *models.Metric) error 
 		return fmt.Errorf("failed to generate auth token: %v", err)
 	}
 
-	// 构建webhook URL
-	serverPort := config.AppConfig.ServerPort
-	webhookURL := fmt.Sprintf("http://localhost:%d/api/webhooks/metrics/%s", serverPort, webhookToken)
+	// 构建webhook URL。
+	// 这里是 service 层，可能在单元测试等没有加载配置的场景被调用；
+	// config.AppConfig 为 nil 时直接解引用会 panic，退回到服务默认端口。
+	//
+	// 对外地址优先用显式配置的 PUBLIC_BASE_URL：生产环境后端域名（gnr-api.*）
+	// 与前端域名不同，场景结果卡与指标详情里的 cURL 必须是用户真能调通的地址。
+	// 未配置时才按本机端口拼（本地开发可用）。
+	webhookURL := ""
+	if config.AppConfig != nil {
+		if base := strings.TrimRight(strings.TrimSpace(config.AppConfig.PublicBaseURL), "/"); base != "" {
+			webhookURL = fmt.Sprintf("%s/api/webhooks/metrics/%s", base, webhookToken)
+		}
+	}
+	if webhookURL == "" {
+		serverPort := 58306
+		if config.AppConfig != nil && config.AppConfig.ServerPort > 0 {
+			serverPort = config.AppConfig.ServerPort
+		}
+		webhookURL = fmt.Sprintf("http://localhost:%d/api/webhooks/metrics/%s", serverPort, webhookToken)
+	}
 
 	// 更新配置
 	metricConfig["webhookUrl"] = webhookURL

@@ -22,6 +22,12 @@ type GitHubUser struct {
 	Name      string `json:"name"`
 }
 
+// 以下地址可在测试中替换，生产环境保持指向 GitHub 官方端点
+var (
+	githubOAuthTokenURL = "https://github.com/login/oauth/access_token"
+	githubAPIBaseURL    = "https://api.github.com"
+)
+
 type GitHubTokenResponse struct {
 	AccessToken string `json:"access_token"`
 	TokenType   string `json:"token_type"`
@@ -50,7 +56,7 @@ func getAccessToken(code string) (*GitHubTokenResponse, error) {
 	data.Set("client_secret", config.AppConfig.GithubSecret)
 	data.Set("code", code)
 
-	resp, err := http.PostForm("https://github.com/login/oauth/access_token", data)
+	resp, err := http.PostForm(githubOAuthTokenURL, data)
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +85,7 @@ func getAccessToken(code string) (*GitHubTokenResponse, error) {
 }
 
 func getUserInfo(accessToken string) (*GitHubUser, error) {
-	req, err := http.NewRequest("GET", "https://api.github.com/user", nil)
+	req, err := http.NewRequest("GET", githubAPIBaseURL+"/user", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +128,13 @@ func GetRepoStats(owner, repo, accessToken string) (map[string]interface{}, erro
 	}
 	stats["stars"] = repoInfo["stargazers_count"]
 	stats["forks"] = repoInfo["forks_count"]
-	stats["watchers"] = repoInfo["watchers_count"]
+	// watchers_count 是 Star 的历史别名（现恒等于 stargazers_count），
+	// 真实 Watch 人数在 subscribers_count；缺省时退回旧字段。
+	if subscribersCount, ok := repoInfo["subscribers_count"]; ok {
+		stats["watchers"] = subscribersCount
+	} else {
+		stats["watchers"] = repoInfo["watchers_count"]
+	}
 
 	// 获取issues数量
 	issuesCount, err := getIssuesCount(owner, repo, accessToken)
@@ -142,7 +154,7 @@ func GetRepoStats(owner, repo, accessToken string) (map[string]interface{}, erro
 }
 
 func getRepoInfo(owner, repo, accessToken string) (map[string]interface{}, error) {
-	url := fmt.Sprintf("https://api.github.com/repos/%s/%s", owner, repo)
+	url := fmt.Sprintf("%s/repos/%s/%s", githubAPIBaseURL, owner, repo)
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return nil, err
@@ -176,7 +188,7 @@ func getRepoInfo(owner, repo, accessToken string) (map[string]interface{}, error
 }
 
 func getIssuesCount(owner, repo, accessToken string) (int, error) {
-	url := fmt.Sprintf("https://api.github.com/search/issues?q=repo:%s/%s+type:issue+state:open", owner, repo)
+	url := fmt.Sprintf("%s/search/issues?q=repo:%s/%s+type:issue+state:open", githubAPIBaseURL, owner, repo)
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return 0, err
@@ -214,7 +226,7 @@ func getIssuesCount(owner, repo, accessToken string) (int, error) {
 }
 
 func getPRCount(owner, repo, accessToken string) (int, error) {
-	url := fmt.Sprintf("https://api.github.com/search/issues?q=repo:%s/%s+type:pr+state:open", owner, repo)
+	url := fmt.Sprintf("%s/search/issues?q=repo:%s/%s+type:pr+state:open", githubAPIBaseURL, owner, repo)
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return 0, err
@@ -419,7 +431,13 @@ func (c *GitHubClient) GetRepoStats(owner, repo string) (map[string]any, error) 
 	if forksCount, ok := repoInfo["forks_count"]; ok {
 		stats["forks"] = forksCount
 	}
-	if watchersCount, ok := repoInfo["watchers_count"]; ok {
+	// Watchers 取 subscribers_count（Watch 人数），不要用 watchers_count：
+	// 后者是 GitHub 早期 API 的历史别名，现在恒等于 stargazers_count，
+	// 实测 vitejs/vite 两者都是 84530——大屏上会出现两个永远相同的数字。
+	// subscribers_count 缺省（极少见）时退回旧字段，避免曲线断档。
+	if subscribersCount, ok := repoInfo["subscribers_count"]; ok {
+		stats["watchers"] = subscribersCount
+	} else if watchersCount, ok := repoInfo["watchers_count"]; ok {
 		stats["watchers"] = watchersCount
 	}
 	if size, ok := repoInfo["size"]; ok {

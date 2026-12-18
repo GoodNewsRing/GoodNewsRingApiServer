@@ -79,6 +79,16 @@ func (t *ScheduledTask) IsActive() bool {
 	return t.Status == TaskStatusActive
 }
 
+// IsScheduled 判断任务是否仍应被调度执行。
+//
+// 与 IsActive 的区别：上一次执行失败会把状态置成 error（用于管理后台的红色标记），
+// 但任务本身并没有被停用。若调度器用 IsActive 作闸门，一次瞬时失败（某个拉取指标
+// 返回 404、GitHub 接口抖动）就会让整个任务从下一轮起被永久跳过，直到有人手动
+// 改回 active——线上「HTTP Pull 批量任务」就这样停摆过。只有 inactive 才是停用。
+func (t *ScheduledTask) IsScheduled() bool {
+	return t.Status != TaskStatusInactive
+}
+
 // UpdateStatus 更新任务状态
 func (t *ScheduledTask) UpdateStatus(status ScheduledTaskStatus, errorMsg string) {
 	t.Status = status

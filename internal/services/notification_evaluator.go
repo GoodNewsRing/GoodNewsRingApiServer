@@ -2,8 +2,8 @@ package services
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
@@ -40,7 +40,15 @@ func NewNotificationEvaluatorWithDB(db *gorm.DB) *NotificationEvaluator {
 }
 
 // EvaluateAndSend 评估触发条件并发送通知
+//
+// 只有计入「变化」的指标才扇出外部通知：指标被禁用、或本次上报没有变化
+// （如首条上报、数值被改写为同值）时一律不通知。此前这里不看 Enabled，
+// 也不看 Change，禁用指标仍会持续向群机器人推送，和「禁用指标只入库」的契约矛盾。
 func (e *NotificationEvaluator) EvaluateAndSend(metric models.Metric, report models.MetricReport) {
+	if !metric.Enabled || report.Change == 0 {
+		return
+	}
+
 	// 获取产品信息
 	var product models.Product
 	if err := e.db.First(&product, metric.ProductID).Error; err != nil {
@@ -64,6 +72,10 @@ func (e *NotificationEvaluator) EvaluateAndSend(metric models.Metric, report mod
 
 	// 为每个通知配置评估并发送
 	for _, notification := range notifications {
+		// 只看指定指标的通知，遇到别的指标变化直接跳过。
+		if notification.MetricID != nil && *notification.MetricID != 0 && *notification.MetricID != metric.ID {
+			continue
+		}
 		e.evaluateAndSendSingle(notification, metric, report, product, oldValue)
 	}
 }
@@ -81,20 +93,6 @@ func (e *NotificationEvaluator) evaluateAndSendSingle(
 		return
 	}
 
-	// 检查静默期
-	if e.CheckCooldown(notification.ID, metric.ID, notification.CooldownMinutes) {
-		log.Printf("通知被静默期抑制 (配置ID: %d, 指标ID: %d)", notification.ID, metric.ID)
-		return
-	}
-
-	// 创建通知记录
-	record := &models.NotificationRecord{
-		NotificationConfigID: notification.ID,
-		MetricID:             metric.ID,
-		MetricReportID:       report.ID,
-		Status:               models.NotificationStatusPending,
-	}
-
 	// 渲染模板
 	title, content := e.renderNotificationContent(notification, product, metric, oldValue, report.Value)
 
@@ -103,24 +101,47 @@ func (e *NotificationEvaluator) evaluateAndSendSingle(
 		"title":   title,
 		"content": content,
 	})
-	record.RequestPayload = string(requestPayload)
 
-	// 保存记录
+	// 静默期检查与建占位必须原子：先查最近活动、再落 pending 占位。
+	// 否则两条并发事件都查不到对方刚建的占位，各发一次。
+	// 锁按 (配置, 指标) 分片，只串行同一渠道对同一指标的判定，不影响其它渠道。
+	unlock := notificationCooldownLock(notification.ID, metric.ID)
+	if e.CheckCooldown(notification.ID, metric.ID, notification.CooldownMinutes) {
+		unlock()
+		log.Printf("通知被静默期抑制 (配置ID: %d, 指标ID: %d)", notification.ID, metric.ID)
+		return
+	}
+
+	// 创建占位记录
+	record := &models.NotificationRecord{
+		NotificationConfigID: notification.ID,
+		MetricID:             metric.ID,
+		MetricReportID:       report.ID,
+		Status:               models.NotificationStatusPending,
+		RequestPayload:       string(requestPayload),
+	}
+
+	// 保存占位记录后立刻放锁；发送本身不持锁（外部渠道可能很慢）。
 	if err := e.recordService.CreateRecord(record); err != nil {
+		unlock()
 		log.Printf("创建通知记录失败: %v", err)
 		return
 	}
+	unlock()
 
 	// 发送通知
 	err := e.notificationService.SendNotification(&notification, title, content)
 
 	if err != nil {
-		// 发送失败，判断是否可重试
-		if e.isRetryableError(err) {
+		// 发送失败，判断是否可重试。必须与 retry_worker 用同一个判断函数：
+		// 此前这里是第二份手写实现，两套规则（"invalid" vs "invalid configuration"）
+		// 会让 4xx 首次判为可重试、进重试队列后又立即判失败。
+		if IsRetryableError(err) {
 			// 计算下次重试时间
 			nextRetryAt := e.calculateNextRetryTime(0, notification.RetryInterval)
+			// MarkAsRetrying 内部会 retry_count + 1 并把状态改为 retrying，
+			// 这里只补错误信息，不再重复写 retry_count。
 			e.recordService.MarkAsRetrying(record.ID, nextRetryAt)
-			record.ErrorMessage = err.Error()
 			e.recordService.UpdateRecord(record.ID, map[string]interface{}{
 				"error_message": err.Error(),
 			})
@@ -135,7 +156,10 @@ func (e *NotificationEvaluator) evaluateAndSendSingle(
 	}
 }
 
-// CheckTriggerCondition 检查是否满足触发条件
+// CheckTriggerCondition 检查是否满足触发条件。
+// 判定统一走 models.EvaluateTriggerCondition：产品通知把自身的
+// TriggerType/TriggerThreshold 折成一个 TriggerCondition 再求值，
+// 与指标提醒共用同一套 any/absolute/relative 语义。
 func (e *NotificationEvaluator) CheckTriggerCondition(config models.ProductNotification, oldValue, newValue float64) bool {
 	changeValue := newValue - oldValue
 
@@ -149,37 +173,23 @@ func (e *NotificationEvaluator) CheckTriggerCondition(config models.ProductNotif
 		triggerType = models.TriggerTypeAnyChange
 	}
 
-	switch triggerType {
-	case models.TriggerTypeAnyChange:
-		// 任意正向变化都触发
-		return changeValue > 0
-
-	case models.TriggerTypeAbsolute:
-		// 变化量超过阈值才触发
-		return changeValue >= config.TriggerThreshold
-
-	case models.TriggerTypeRelative:
-		// 变化百分比超过阈值才触发
-		if oldValue == 0 {
-			// 从0开始的变化，如果有正向变化就触发
-			return changeValue > 0
-		}
-		changePercent := (changeValue / oldValue) * 100
-		return changePercent >= config.TriggerThreshold
-
-	default:
-		// 未知类型，默认触发
-		return changeValue > 0
-	}
+	triggered, _ := models.TriggerCondition{
+		Type:      notificationConditionType(triggerType),
+		Threshold: config.TriggerThreshold,
+	}.Evaluate(oldValue, newValue)
+	return triggered
 }
 
-// CheckCooldown 检查是否在静默期内
+// CheckCooldown 检查是否在静默期内。
+//
+// 只以「真正发送成功」的最后时间计算静默期：此前用的是最后一条记录时间，
+// 持续失败的配置会因为每次重试刷新记录时间而永不进入静默期，等于静默期失效。
 func (e *NotificationEvaluator) CheckCooldown(configID, metricID uint, cooldownMinutes int) bool {
 	if cooldownMinutes <= 0 {
 		return false // 没有设置静默期
 	}
 
-	lastSentTime, err := e.recordService.GetLastNotificationTime(configID, metricID)
+	lastSentTime, err := e.recordService.getLastActivityTime(configID, metricID)
 	if err != nil || lastSentTime == nil {
 		return false // 没有发送记录，不在静默期
 	}
@@ -221,26 +231,11 @@ func (e *NotificationEvaluator) renderNotificationContent(
 	return title, content
 }
 
-// isRetryableError 判断错误是否可重试
+// isRetryableError 保留给测试与内部调用，判断规则统一走 IsRetryableError。
+// 此前这里另写了一份模式匹配（"invalid webhook URL" / "状态码: 4"），
+// 与 retry_worker 的规则不一致，导致同一条错误在两条链路里结论相反。
 func (e *NotificationEvaluator) isRetryableError(err error) bool {
-	errStr := err.Error()
-
-	// 不可重试的错误类型
-	nonRetryablePatterns := []string{
-		"invalid webhook URL",
-		"invalid configuration",
-		"解析",
-		"配置失败",
-		"状态码: 4", // 4xx 错误（除了 429）
-	}
-
-	for _, pattern := range nonRetryablePatterns {
-		if contains(errStr, pattern) && !contains(errStr, "状态码: 429") {
-			return false
-		}
-	}
-
-	return true
+	return IsRetryableError(err)
 }
 
 // calculateNextRetryTime 计算下次重试时间（指数退避）
@@ -276,10 +271,44 @@ func findSubstring(s, substr string) bool {
 	return false
 }
 
-// SendMetricChangeNotifications 发送指标变更通知（替代原有方法）
-func SendMetricChangeNotifications(metric models.Metric, report *models.MetricReport) {
+// dispatchMetricChangeNotifications 通知扇出的实现。测试可替换它以断言是否
+// 被调用，而不必真的发 HTTP。
+var dispatchMetricChangeNotifications = func(metric models.Metric, report *models.MetricReport) {
 	evaluator := NewNotificationEvaluator()
 	evaluator.EvaluateAndSend(metric, *report)
+}
+
+// asyncNotificationDispatchEnabled 控制扇出是否异步。生产环境异步执行，避免
+// 上报接口被外部渠道的超时拖死；测试里默认同步，便于断言副作用。
+var asyncNotificationDispatchEnabled = false
+
+// EnableAsyncNotificationDispatch 由 main 在服务启动时调用。测试不调用，
+// 因此默认同步的断言不受影响。
+func EnableAsyncNotificationDispatch() {
+	asyncNotificationDispatchEnabled = true
+}
+
+// SendMetricChangeNotifications 发送指标变更通知（同步执行，供测试与后台重试复用）
+func SendMetricChangeNotifications(metric models.Metric, report *models.MetricReport) {
+	dispatchMetricChangeNotifications(metric, report)
+}
+
+// SendMetricChangeNotificationsAsync 在生产路径使用：把通知扇出扔到后台，
+// 上报接口只负责落库、建事件、推 WS。
+func SendMetricChangeNotificationsAsync(metric models.Metric, report *models.MetricReport) {
+	if !asyncNotificationDispatchEnabled {
+		dispatchMetricChangeNotifications(metric, report)
+		return
+	}
+	metricCopy, reportCopy := metric, *report
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("通知扇出异常: %v", r)
+			}
+		}()
+		dispatchMetricChangeNotifications(metricCopy, &reportCopy)
+	}()
 }
 
 // TriggerConditionResult 触发条件检查结果
@@ -292,7 +321,11 @@ type TriggerConditionResult struct {
 	Reason        string  `json:"reason"`
 }
 
-// CheckTriggerConditionWithDetails 检查触发条件并返回详细结果
+// CheckTriggerConditionWithDetails 检查触发条件并返回详细结果。
+//
+// 判定与 Reason 都来自 models.TriggerCondition.Evaluate，不再另写一份 switch：
+// 之前这里与 CheckTriggerCondition 各有一套「any/absolute/relative」实现，
+// 详情接口的结论可能和真实发送的结论不一致。
 func (e *NotificationEvaluator) CheckTriggerConditionWithDetails(config models.ProductNotification, oldValue, newValue float64) TriggerConditionResult {
 	changeValue := newValue - oldValue
 	var changePercent float64
@@ -309,49 +342,37 @@ func (e *NotificationEvaluator) CheckTriggerConditionWithDetails(config models.P
 		ChangePercent: changePercent,
 	}
 
-	if changeValue == 0 {
-		result.Triggered = false
-		result.Reason = "无变化"
-		return result
-	}
+	condType := notificationConditionType(config.TriggerType)
+	triggered, reason := models.TriggerCondition{
+		Type:      condType,
+		Threshold: config.TriggerThreshold,
+	}.Evaluate(oldValue, newValue)
+	result.Triggered = triggered
+	result.Reason = reason
+	return result
+}
 
-	triggerType := config.TriggerType
-	if triggerType == "" {
-		triggerType = models.TriggerTypeAnyChange
-	}
-
+// notificationConditionType 把通知配置的 trigger_type 折成 TriggerCondition 类型。
+// any_change 是通知侧历史写法，与 any 等价；空值默认 any；未知值兜底 any。
+func notificationConditionType(triggerType string) string {
 	switch triggerType {
 	case models.TriggerTypeAnyChange:
-		result.Triggered = changeValue > 0
-		if result.Triggered {
-			result.Reason = "检测到正向变化"
-		} else {
-			result.Reason = "变化为负值"
-		}
-
-	case models.TriggerTypeAbsolute:
-		result.Triggered = changeValue >= config.TriggerThreshold
-		result.Reason = fmt.Sprintf("变化量 %.2f %s 阈值 %.2f",
-			changeValue,
-			map[bool]string{true: ">=", false: "<"}[result.Triggered],
-			config.TriggerThreshold)
-
-	case models.TriggerTypeRelative:
-		if oldValue == 0 {
-			result.Triggered = changeValue > 0
-			result.Reason = "基准值为0，检测到正向变化"
-		} else {
-			result.Triggered = changePercent >= config.TriggerThreshold
-			result.Reason = fmt.Sprintf("变化百分比 %.2f%% %s 阈值 %.2f%%",
-				changePercent,
-				map[bool]string{true: ">=", false: "<"}[result.Triggered],
-				config.TriggerThreshold)
-		}
-
+		return models.TriggerConditionTypeAny
+	case models.TriggerTypeAbsolute, models.TriggerTypeRelative,
+		models.TriggerConditionTypeAny, models.TriggerConditionTypeDecrease,
+		models.TriggerConditionTypeCompare:
+		return triggerType
 	default:
-		result.Triggered = changeValue > 0
-		result.Reason = "未知触发类型，默认检测正向变化"
+		return models.TriggerConditionTypeAny
 	}
+}
 
-	return result
+// notificationCooldownLock 按 (配置ID, 指标ID) 分片加锁，串行「检查静默期 → 建占位」。
+// 分片数取 4096，避免 map 无限增长；不同渠道互不阻塞。
+var notificationCooldownLocks = make([]sync.Mutex, 4096)
+
+func notificationCooldownLock(configID, metricID uint) func() {
+	idx := (configID*31 + metricID) % uint(len(notificationCooldownLocks))
+	notificationCooldownLocks[idx].Lock()
+	return notificationCooldownLocks[idx].Unlock
 }

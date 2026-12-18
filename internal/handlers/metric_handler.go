@@ -3,7 +3,9 @@ package handlers
 import (
 	"encoding/json"
 	"net/http"
+	"sort"
 	"strconv"
+	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/services"
@@ -361,18 +363,27 @@ func (h *MetricHandler) GetProductMetricsHistory(c *gin.Context) {
 		return
 	}
 
-	// 转换数据格式为前端期望的格式
+	// 转换数据格式为前端期望的格式。
+	//
+	// date 必须带时间（RFC3339），不能只给 "2006-01-02"：
+	// 前端 MetricChart 按首尾两点的跨度决定标签粒度（≤30 分钟显示 时:分，≤1 天显示 时:00）。
+	// 只给日期时，当天所有点都解析成同一个零点，跨度恒为 0，X 轴会整排显示同一个时刻
+	//（线上实测全部显示 08:00），曲线看起来像「同一秒内暴涨」。
 	var historyData []map[string]interface{}
 	for metricID, reports := range history {
 		for _, report := range reports {
 			historyData = append(historyData, map[string]interface{}{
 				"metric_id": metricID,
-				"date":      report.CreatedAt.Format("2006-01-02"),
+				"date":      report.CreatedAt.Format(time.RFC3339),
 				"value":     report.Value,
 				"change":    report.Change,
 			})
 		}
 	}
+	// map 遍历顺序随机，按时间排序后再交给图表，否则折线会来回折返。
+	sort.Slice(historyData, func(i, j int) bool {
+		return historyData[i]["date"].(string) < historyData[j]["date"].(string)
+	})
 
 	c.JSON(http.StatusOK, gin.H{"history": historyData})
 }
@@ -624,40 +635,31 @@ func (h *MetricHandler) SyncGitHubData(c *gin.Context) {
 	}
 
 	// 解析配置，提取仓库URL
-	var config struct {
-		RepositoryUrl string `json:"repositoryUrl"`
-	}
-	if err := json.Unmarshal([]byte(metric.Config), &config); err != nil {
+	repositoryURL, err := githubRepositoryURL(metric.Config)
+	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid metric configuration"})
 		return
 	}
-
-	if config.RepositoryUrl == "" {
+	if repositoryURL == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "GitHub repository URL not configured"})
 		return
 	}
 
 	// 从GitHub获取仓库信息，使用产品owner的GitHub API Token
-	repo, err := h.githubService.FetchRepoInfoWithUserToken(config.RepositoryUrl, metric.ProductID)
+	repo, err := h.githubService.FetchRepoInfoWithUserToken(repositoryURL, metric.ProductID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch GitHub data: " + err.Error()})
 		return
 	}
 
-	// 根据指标类型获取对应的数值
-	var value float64
-	switch metric.Type {
-	case "github_star":
-		value = float64(repo.Stars)
-	case "github_fork":
-		value = float64(repo.Forks)
-	case "github_watch":
-		value = float64(repo.Watchers)
-	case "github_issue":
-		value = float64(repo.Issues)
-	case "github_pr":
-		value = float64(repo.PullReqs)
-	default:
+	value, ok := GitHubMetricValue(metric.Type, GitHubRepoCounts{
+		Stars:    repo.Stars,
+		Forks:    repo.Forks,
+		Watchers: repo.Watchers,
+		Issues:   repo.Issues,
+		PullReqs: repo.PullReqs,
+	})
+	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Unsupported GitHub metric type"})
 		return
 	}
@@ -681,17 +683,6 @@ func (h *MetricHandler) SyncGitHubData(c *gin.Context) {
 		"report":  report,
 		"repo":    repo,
 	})
-}
-
-// 检查是否是GitHub指标类型
-func isGitHubMetricType(metricType string) bool {
-	githubTypes := []string{"github_star", "github_fork", "github_watch", "github_issue", "github_pr"}
-	for _, t := range githubTypes {
-		if t == metricType {
-			return true
-		}
-	}
-	return false
 }
 
 // 手动触发HTTP Pull指标拉取

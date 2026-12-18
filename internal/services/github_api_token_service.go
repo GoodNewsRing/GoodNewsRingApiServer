@@ -16,6 +16,10 @@ import (
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/pkg/github"
 )
 
+// GitHub API 基础地址。生产环境为空，使用 github.NewGitHubClient 的默认值；
+// 测试可临时覆盖（见 github_api_token_service_test.go），避免真实网络请求。
+var githubAPIBaseURLForTest string
+
 // GitHubApiTokenService GitHub API Token管理服务
 type GitHubApiTokenService struct {
 	encryptionKey []byte
@@ -183,6 +187,9 @@ func (s *GitHubApiTokenService) TestToken(tokenID, userID uint) (*models.GitHubA
 
 	// 测试Token - 尝试获取用户信息
 	client := github.NewGitHubClient(decryptedToken)
+	if githubAPIBaseURLForTest != "" {
+		client.BaseURL = githubAPIBaseURLForTest
+	}
 	_, err = client.GetRepoInfo("octocat", "Hello-World") // 使用GitHub的示例仓库进行测试
 	if err != nil {
 		// 测试失败

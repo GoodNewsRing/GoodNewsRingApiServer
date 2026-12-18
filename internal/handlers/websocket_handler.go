@@ -5,11 +5,13 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/services"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/websocket"
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/pkg/auth"
 	"github.com/gin-gonic/gin"
 	ws "github.com/gorilla/websocket"
 )
@@ -50,6 +52,13 @@ func NewMessageThrottler(limit time.Duration) *MessageThrottler {
 }
 
 func (t *MessageThrottler) Allow(connectionID, messageType string) bool {
+	// 大屏事件、指标更新、错误与 Token 过期属于「丢了就丢动作」，不做节流，
+	// 一次 celebration 被限流吞掉等于用户根本没听到。
+	switch messageType {
+	case "screen_event", "metric_update", "error", "token_expired":
+		return true
+	}
+
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
 	key := connectionID + ":" + messageType
@@ -62,6 +71,16 @@ func (t *MessageThrottler) Allow(connectionID, messageType string) bool {
 	return false
 }
 
+// Forget 连接断开时清掉该连接的节流记录，避免 map 随连接数无限增长。
+func (t *MessageThrottler) Forget(connectionID string) {
+	t.mutex.Lock()
+	defer t.mutex.Unlock()
+	for key := range t.lastSent {
+		if strings.HasPrefix(key, connectionID+":") {
+			delete(t.lastSent, key)
+		}
+	}
+}
 
 var globalWSHandler *WebSocketHandler
 var wsHandlerOnce sync.Once
@@ -108,21 +127,26 @@ func NewWebSocketHandler() *WebSocketHandler {
 }
 
 func (h *WebSocketHandler) startQueueCleanup() {
-	ticker := time.NewTicker(1 * time.Minute)
-	defer ticker.Stop()
-	for range ticker.C {
-		h.msgQueue.Cleanup()
-	}
+	runCleanupLoop(1*time.Minute, h.msgQueue.Cleanup, nil)
 }
 
 func (h *WebSocketHandler) startRateLimiterCleanup() {
-	ticker := time.NewTicker(5 * time.Minute)
-	defer ticker.Stop()
-	for range ticker.C {
-		h.rateLimiter.Cleanup()
-	}
+	runCleanupLoop(5*time.Minute, h.rateLimiter.Cleanup, nil)
 }
 
+// runCleanupLoop 周期性执行 cleanup；stop 为 nil 时永久运行。
+func runCleanupLoop(interval time.Duration, cleanup func(), stop <-chan struct{}) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			cleanup()
+		case <-stop:
+			return
+		}
+	}
+}
 
 // HandleProductWebSocket WebSocket连接处理
 func (h *WebSocketHandler) HandleProductWebSocket(c *gin.Context) {
@@ -155,9 +179,17 @@ func (h *WebSocketHandler) HandleProductWebSocket(c *gin.Context) {
 		return
 	}
 
-	// TODO: 添加JWT验证，获取userID
-	// 目前简化处理，使用固定userID
-	var userID uint = 1
+	// 校验 JWT：此前这里只判非空、并把 userID 固定为 1，任何非空字符串都能订阅
+	// 任意产品的实时数据。现在必须解出真实用户，并确认其对目标产品有访问权。
+	claims, err := auth.ParseToken(token)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"error": "Invalid or expired token",
+			"code":  websocket.ErrorCodeInvalidToken,
+		})
+		return
+	}
+	userID := claims.UserID
 
 	// 检查产品是否存在
 	product, err := h.productService.GetProductByID(uint(productID))
@@ -168,6 +200,17 @@ func (h *WebSocketHandler) HandleProductWebSocket(c *gin.Context) {
 		})
 		return
 	}
+
+	// 产品存在性不能替代读权限：非成员/非 owner 不允许订阅。
+	if !h.productService.IsUserProductMember(uint(productID), userID) &&
+		!h.productService.IsUserProductOwner(uint(productID), userID) {
+		c.JSON(http.StatusForbidden, gin.H{
+			"error": "Access denied to this product",
+			"code":  websocket.ErrorCodeInvalidToken,
+		})
+		return
+	}
+	_ = product
 
 	// 升级HTTP连接为WebSocket
 	conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
@@ -221,12 +264,12 @@ func (h *WebSocketHandler) HandleProductWebSocket(c *gin.Context) {
 	h.readPump(connection, uint(productID))
 }
 
-
 // writePump 消息发送协程
 func (h *WebSocketHandler) writePump(connection *websocket.Connection) {
 	defer func() {
 		h.connManager.RemoveConnection(connection.ID)
 		h.subManager.CleanupConnection(connection.ID)
+		h.throttler.Forget(connection.ID)
 	}()
 
 	for {
@@ -254,7 +297,7 @@ func (h *WebSocketHandler) readPump(connection *websocket.Connection, productID 
 	defer func() {
 		h.connManager.RemoveConnection(connection.ID)
 		h.subManager.CleanupConnection(connection.ID)
-		
+
 		// 将未发送的消息加入队列
 		h.queuePendingMessages(connection.ID)
 	}()
@@ -426,7 +469,7 @@ func (h *WebSocketHandler) queuePendingMessages(connectionID string) {
 func (h *WebSocketHandler) BroadcastToProductConnections(productID uint, message interface{}) {
 	// 将旧格式消息转换为新格式
 	var msg *websocket.Message
-	
+
 	switch v := message.(type) {
 	case map[string]interface{}:
 		msgType, _ := v["type"].(string)
@@ -464,15 +507,14 @@ func (h *WebSocketHandler) BroadcastToProductConnections(productID uint, message
 	}
 }
 
-
 // GetConnectionStatus 获取连接状态（兼容旧接口）
 func (h *WebSocketHandler) GetConnectionStatus(c *gin.Context) {
 	stats := h.connManager.GetStats()
-	
+
 	c.JSON(http.StatusOK, gin.H{
-		"connections":         stats.ConnectionsByProduct,
-		"total":              stats.ActiveConnections,
-		"total_connections":  stats.TotalConnections,
+		"connections":       stats.ConnectionsByProduct,
+		"total":             stats.ActiveConnections,
+		"total_connections": stats.TotalConnections,
 	})
 }
 
@@ -515,11 +557,11 @@ func (h *WebSocketHandler) SimulateMetricUpdate(c *gin.Context) {
 // GetWebSocketStats 获取WebSocket统计信息（新接口）
 func (h *WebSocketHandler) GetWebSocketStats(c *gin.Context) {
 	stats := h.stats.GetStats()
-	
+
 	// 检查错误率
 	if h.stats.CheckErrorRate(10.0) {
 		log.Printf("WARNING: Error rate exceeded 10%% - Current: %.2f%%", stats.ErrorRate)
 	}
-	
+
 	c.JSON(http.StatusOK, stats)
 }

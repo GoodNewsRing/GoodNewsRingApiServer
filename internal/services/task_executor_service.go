@@ -9,6 +9,7 @@ import (
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/config"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
+	"gorm.io/gorm"
 )
 
 type TaskExecutorService struct {
@@ -104,7 +105,11 @@ func (s *TaskExecutorService) recordDetailedTaskLog(taskID uint, status, output,
 // cleanupOldLogs 清理过期的任务日志
 func (s *TaskExecutorService) cleanupOldLogs() {
 	// 获取日志保留天数配置
-	retentionDays := config.AppConfig.LogRetentionDays
+	// AppConfig 在 LoadConfig 之前可能为 nil（例如单元测试），这里做防御性判空。
+	retentionDays := 30
+	if config.AppConfig != nil {
+		retentionDays = config.AppConfig.LogRetentionDays
+	}
 	if retentionDays <= 0 {
 		retentionDays = 30 // 默认30天
 	}
@@ -250,10 +255,12 @@ func (s *TaskExecutorService) executeGitHubSyncTask(task *models.ScheduledTask) 
 				continue
 			}
 
+			// 报告人记产品 owner 而不是写死的 1：租户隔离后，user_id=1 可能是别人
+			// 或根本不存在，报表按用户聚合时会串号。
 			report := &models.MetricReport{
 				MetricID:  metric.ID,
 				ProductID: metric.ProductID,
-				UserID:    1, // 系统用户ID
+				UserID:    product.OwnerID,
 				Value:     value,
 				Message:   "Auto synced from GitHub",
 			}
@@ -603,15 +610,25 @@ func (s *TaskExecutorService) executeGuestDataResetTask(task *models.ScheduledTa
 		deletedMembers += memberCount
 	}
 
-	// 3. 删除游客的指标上报记录
-	var reportCount int64
-	if err := tx.Model(&models.MetricReport{}).Where("reporter_id = ?", guestUser.ID).Count(&reportCount).Error; err == nil {
-		if err := tx.Where("reporter_id = ?", guestUser.ID).Delete(&models.MetricReport{}).Error; err != nil {
-			tx.Rollback()
-			return "", fmt.Errorf("删除游客指标上报记录失败: %v", err)
-		}
-		deletedReports = reportCount
+	// 3. 清理孤儿上报记录
+	//
+	// MetricReport 没有 reporter_id 字段，user_id 记的是「谁触发了上报」，不能据此
+	// 判断数据归谁：GitHub 定时同步 / HTTP Pull / Push webhook / 手动同步历史上都把
+	// user_id 写死成 1（见 event_service.go、http_pull_service.go、webhook_handler.go），
+	// Guest 恰好是 id=1 时这些系统上报都会落进 Guest 名下（线上 Guest 就是 id=1）。
+	// 真实产品上的上报一律保留，否则每零点都会把线上大屏的历史曲线删空
+	//（2026-12-18 线上实际发生过：删掉了 107 条真实数据）。
+	// 这里只清理「所属产品已不存在（含软删）」的孤儿上报。
+	orphanCond := func(tx *gorm.DB) *gorm.DB {
+		return tx.Where("product_id NOT IN (?)", tx.Model(&models.Product{}).Select("id"))
 	}
+	var orphanCount int64
+	_ = orphanCond(tx.Model(&models.MetricReport{})).Count(&orphanCount)
+	if err := orphanCond(tx).Delete(&models.MetricReport{}).Error; err != nil {
+		tx.Rollback()
+		return "", fmt.Errorf("清理孤儿指标上报记录失败: %v", err)
+	}
+	deletedReports += orphanCount
 
 	// 4. 删除游客用户自己pin的产品记录
 	var guestPinnedCount int64

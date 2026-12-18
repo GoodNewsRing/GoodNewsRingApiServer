@@ -11,6 +11,7 @@ type Product struct {
 	Name         string         `json:"name" gorm:"type:varchar(255);not null"`
 	Description  string         `json:"description" gorm:"type:text"`
 	OwnerID      uint           `json:"owner_id" gorm:"not null"`
+	TenantID     uint           `json:"tenant_id" gorm:"not null;default:0;index"`
 	GithubRepo   string         `json:"github_repo" gorm:"type:varchar(500)"`
 	HomepageURL  string         `json:"homepage_url" gorm:"type:varchar(500)"`
 	WebhookToken string         `json:"webhook_token" gorm:"type:varchar(255);unique;index"` // GitHub Webhook认证Token

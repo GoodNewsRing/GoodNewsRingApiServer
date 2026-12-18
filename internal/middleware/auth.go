@@ -34,6 +34,9 @@ func AuthMiddleware() gin.HandlerFunc {
 				c.Set("user", user)
 				c.Set("user_id", user.ID)
 				c.Set("auth_type", "jwt")
+				// 保留本次请求的原始 Bearer 凭证。AI 助手用它「以用户身份」回调
+				// /api/* 做真正的读写，见 internal/services/ai_gateway.go。
+				c.Set("raw_token", tokenString)
 				c.Next()
 				return
 			}

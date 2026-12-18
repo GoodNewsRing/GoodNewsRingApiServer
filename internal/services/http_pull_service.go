@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	neturl "net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -15,11 +17,21 @@ import (
 
 type HttpPullService struct {
 	metricService *MetricService
+	// allowPrivateHost 仅测试用：放行 httptest.Server 的本机地址。生产构造返回 false。
+	allowPrivateHost bool
 }
 
 func NewHttpPullService() *HttpPullService {
 	return &HttpPullService{
 		metricService: NewMetricService(),
+	}
+}
+
+// newHttpPullServiceForTest 允许访问本机地址的构造，仅用于单元测试注入 httptest.Server。
+func newHttpPullServiceForTest() *HttpPullService {
+	return &HttpPullService{
+		metricService:    NewMetricService(),
+		allowPrivateHost: true,
 	}
 }
 
@@ -68,11 +80,15 @@ func (s *HttpPullService) PullMetricData(metricID uint) error {
 		return fmt.Errorf("拉取API数据失败: %v", err)
 	}
 
-	// 创建指标报告
+	// 创建指标报告。
+	// 上报人记产品 owner，而不是写死的 1：user_id=1 通常是 Guest（建库时先创建的
+	// 就是游客账号），而「游客数据重置任务」按 user_id 清理上报时会把真实产品的
+	// 历史曲线一起删掉（2026-12-18 线上实际发生过）。记到 owner 名下，归属与租户
+	// 语义都正确。
 	report := &models.MetricReport{
 		MetricID:  metricID,
 		ProductID: metric.ProductID,
-		UserID:    1, // 系统用户ID，可以考虑创建一个专门的系统用户
+		UserID:    ReportUserIDForProduct(metric.ProductID),
 		Value:     value,
 		Message:   "Auto pulled from HTTP API",
 	}
@@ -85,7 +101,17 @@ func (s *HttpPullService) PullMetricData(metricID uint) error {
 }
 
 // fetchDataFromAPI 从API获取数据
+//
+// 拉取地址由指标配置给出，属于用户可控输入。这里在请求前做 SSRF 防护：
+// 拒绝非 http/https、解析到回环/私有/链路本地/云元数据地址的目标，并在
+// 重定向阶段再次校验，避免通过 302 跳到内网。
 func (s *HttpPullService) fetchDataFromAPI(config HttpPullConfig) (float64, error) {
+	if !s.allowPrivateHost {
+		if err := validatePullURL(config.ApiUrl); err != nil {
+			return 0, err
+		}
+	}
+
 	// 创建HTTP请求
 	req, err := http.NewRequest("GET", config.ApiUrl, nil)
 	if err != nil {
@@ -102,13 +128,19 @@ func (s *HttpPullService) fetchDataFromAPI(config HttpPullConfig) (float64, erro
 		req.Header.Set(key, value)
 	}
 
-	// 创建带超时的客户端
+	// 创建带超时的客户端。重定向目标同样要校验，否则 302 到内网可绕过首跳检查。
 	client := &http.Client{
 		Timeout: 30 * time.Second,
 		Transport: &http.Transport{
 			MaxIdleConns:        100,
 			MaxIdleConnsPerHost: 10,
 			IdleConnTimeout:     90 * time.Second,
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("重定向次数过多")
+			}
+			return validatePullURL(req.URL.String())
 		},
 	}
 
@@ -248,4 +280,81 @@ func (s *HttpPullService) ParsePullInterval(interval string) (time.Duration, err
 	}
 
 	return 0, fmt.Errorf("无效的间隔格式: %s", interval)
+}
+
+// validatePullURL 拒绝指向本机、私有网段、链路本地与云元数据地址的拉取目标。
+// 名字解析结果也要检查，避免用域名指向 127.0.0.1 绕过。
+func validatePullURL(raw string) error {
+	u, err := neturl.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("无效的拉取地址: %v", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("拉取地址仅支持 http/https")
+	}
+	host := u.Hostname()
+	if host == "" {
+		return fmt.Errorf("拉取地址缺少主机名")
+	}
+
+	ips, err := net.LookupIP(host)
+	if err != nil || len(ips) == 0 {
+		// 无法解析时退回对字面量的检查；请求本身会因 DNS 失败而中止。
+		if ip := net.ParseIP(host); ip != nil {
+			ips = []net.IP{ip}
+		}
+	}
+	for _, ip := range ips {
+		if isDisallowedIP(ip) {
+			return fmt.Errorf("拉取地址不允许访问内网或本机地址: %s", ip)
+		}
+	}
+	return nil
+}
+
+var disallowedCIDRs = func() []*net.IPNet {
+	list := []string{
+		"0.0.0.0/8",      // 本网络
+		"10.0.0.0/8",     // 私有
+		"100.64.0.0/10",  // CGNAT
+		"127.0.0.0/8",    // 回环
+		"169.254.0.0/16", // 链路本地（含 169.254.169.254 云元数据）
+		"172.16.0.0/12",  // 私有
+		"192.168.0.0/16", // 私有
+		"::1/128",        // IPv6 回环
+		"fc00::/7",       // IPv6 唯一本地
+		"fe80::/10",      // IPv6 链路本地
+	}
+	var nets []*net.IPNet
+	for _, c := range list {
+		if _, n, err := net.ParseCIDR(c); err == nil {
+			nets = append(nets, n)
+		}
+	}
+	return nets
+}()
+
+// isDisallowedIP 判断解析到的 IP 是否落在禁止网段。
+func isDisallowedIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.To4() != nil {
+		// IPv4，含 IPv4 映射的 IPv6
+		ip = ip.To4()
+	} else if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsUnspecified() {
+		return true
+	}
+	// 此前 ip.To4() 已把 IPv4（含 ::ffff: 映射）规整为 4 字节地址，
+	// 这里只会用 IPv6 CIDR 判断，不会误吞公网 IPv4。
+	for _, n := range disallowedCIDRs {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }

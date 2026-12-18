@@ -20,6 +20,36 @@ const (
 	NotificationTypeSlack       NotificationType = "slack"        // Slack
 	NotificationTypeDiscord     NotificationType = "discord"      // Discord
 	NotificationTypeBrowserPush NotificationType = "browser_push" // 浏览器推送
+	NotificationTypeBark        NotificationType = "bark"         // Bark（iOS 推送到手机）
+	NotificationTypePushPlus    NotificationType = "pushplus"     // PushPlus（微信推送）
+	NotificationTypePushDeer    NotificationType = "pushdeer"     // PushDeer（自建/官方微信推送）
+
+	// 以下渠道在 2026-12-14 扩展：覆盖自建推送、跨平台 IM 与微信应用消息。
+	NotificationTypeNtfy          NotificationType = "ntfy"            // ntfy（自建/官方，Android/iOS/Web）
+	NotificationTypePushover      NotificationType = "pushover"        // Pushover（Android/iOS）
+	NotificationTypeGotify        NotificationType = "gotify"          // Gotify（自建，Android）
+	NotificationTypeWxPusher      NotificationType = "wxpusher"        // WxPusher（微信）
+	NotificationTypeWorkWechatApp NotificationType = "work_wechat_app" // 企业微信应用消息（向成员/部门）
+	NotificationTypeGoogleChat    NotificationType = "google_chat"     // Google Chat（Workspace）
+	NotificationTypeMSTeams       NotificationType = "msteams"         // Microsoft Teams
+	NotificationTypeMattermost    NotificationType = "mattermost"      // Mattermost（自建）
+	NotificationTypeRocketChat    NotificationType = "rocketchat"      // Rocket.Chat（自建）
+	NotificationTypePushbullet    NotificationType = "pushbullet"      // Pushbullet（Android/iOS/浏览器）
+	NotificationTypeSimplepush    NotificationType = "simplepush"      // Simplepush（Android）
+	NotificationTypeZulip         NotificationType = "zulip"           // Zulip（团队 IM）
+	NotificationTypeMatrix        NotificationType = "matrix"          // Matrix（开放协议）
+	NotificationTypeMastodon      NotificationType = "mastodon"        // Mastodon（社交时间线）
+	NotificationTypeTwilioSMS     NotificationType = "twilio_sms"      // Twilio 短信
+	NotificationTypeQmsg          NotificationType = "qmsg"            // Qmsg酱（QQ）
+	NotificationTypePushMe        NotificationType = "pushme"          // PushMe（微信/QQ）
+	NotificationTypeWebex         NotificationType = "webex"           // Cisco Webex
+	NotificationTypePagerDuty     NotificationType = "pagerduty"       // PagerDuty（值班告警）
+	NotificationTypeOpsGenie      NotificationType = "opsgenie"        // Opsgenie（值班告警）
+	NotificationTypeSlackBot      NotificationType = "slack_bot"       // Slack Bot API（可发到任意频道）
+	NotificationTypePushsafer     NotificationType = "pushsafer"       // Pushsafer（iOS/Android/Windows）
+	NotificationTypeFeishuApp     NotificationType = "feishu_app"      // 飞书应用消息（向成员/群）
+	NotificationTypeDingTalkApp   NotificationType = "dingtalk_app"    // 钉钉应用消息（向成员/群）
+	NotificationTypeDiscordBot    NotificationType = "discord_bot"     // Discord Bot（发到任意频道）
 )
 
 // TriggerType 触发条件类型常量
@@ -42,6 +72,12 @@ type ProductNotification struct {
 	// 触发条件配置
 	TriggerType      string  `json:"trigger_type" gorm:"type:varchar(20);default:'any_change'"` // 触发类型
 	TriggerThreshold float64 `json:"trigger_threshold" gorm:"default:0"`                        // 触发阈值
+
+	// MetricID 非 0 时只对指定指标生效。
+	// 一个产品通常有 Stars / Forks / Issues / PRs / Watchers 多个指标，
+	// 「Star 涨了就推微信」不能变成「任何指标变化都推微信」——否则 Issue 一多
+	// 也会推成好消息。留空（0）表示对产品全部指标生效，保持历史行为。
+	MetricID *uint `json:"metric_id,omitempty" gorm:"index"`
 
 	// 静默期配置（分钟）
 	CooldownMinutes int `json:"cooldown_minutes" gorm:"default:0"`
@@ -90,6 +126,205 @@ type FeishuConfig struct {
 // ServerChanConfig Server酱通知配置
 type ServerChanConfig struct {
 	SendKey string `json:"send_key"` // Server酱SendKey
+}
+
+// BarkConfig Bark（iOS 推送）配置。server 为空时用官方 https://api.day.app。
+type BarkConfig struct {
+	Server    string `json:"server"`     // 自建 Bark 服务地址（可选）
+	DeviceKey string `json:"device_key"` // 设备 Key
+	Group     string `json:"group"`      // 通知分组（可选）
+	Icon      string `json:"icon"`       // 图标 URL（可选）
+	Sound     string `json:"sound"`      // 铃声（可选）
+}
+
+// PushPlusConfig PushPlus（微信推送）配置。
+type PushPlusConfig struct {
+	Token    string `json:"token"`    // 用户令牌
+	Topic    string `json:"topic"`    // 群组编码（可选，一对多推送）
+	Template string `json:"template"` // 消息模板：html/txt/json/markdown（可选）
+}
+
+// PushDeerConfig PushDeer 配置。
+type PushDeerConfig struct {
+	Endpoint string `json:"endpoint"` // 自建服务地址（可选，默认官方）
+	PushKey  string `json:"push_key"` // PushKey
+}
+
+// NtfyConfig ntfy 配置。Server 为空时用 https://ntfy.sh。
+type NtfyConfig struct {
+	Server   string `json:"server"`   // 自建服务地址（可选）
+	Topic    string `json:"topic"`    // 主题
+	Username string `json:"username"` // Basic Auth 用户名（可选，私有主题需要）
+	Password string `json:"password"` // Basic Auth 密码（可选）
+	Priority string `json:"priority"` // 优先级 1-5（可选）
+	Tags     string `json:"tags"`     // 标签，逗号分隔（可选）
+}
+
+// PushoverConfig Pushover 配置。
+type PushoverConfig struct {
+	Token    string `json:"token"`    // 应用 Token
+	User     string `json:"user"`     // 用户/组 Key
+	Device   string `json:"device"`   // 指定设备（可选，逗号分隔）
+	Priority int    `json:"priority"` // 优先级 -2..2（可选，0 为默认）
+	Sound    string `json:"sound"`    // 提示音（可选）
+}
+
+// GotifyConfig Gotify 配置（自建服务）。
+type GotifyConfig struct {
+	Server string `json:"server"` // 服务地址，如 https://gotify.example.com
+	Token  string `json:"token"`  // 应用 Token
+}
+
+// WxPusherConfig WxPusher 配置（微信）。
+type WxPusherConfig struct {
+	AppToken string   `json:"app_token"` // AppToken（AT_ 开头）
+	UIDs     []string `json:"uids"`      // 接收者 UID
+	TopicIDs []int    `json:"topic_ids"` // 主题 ID（可选，一对多）
+}
+
+// WorkWechatAppConfig 企业微信应用消息配置（向成员/部门/标签发送）。
+// 与群机器人不同，应用消息需要企业微信后台的 corpid + secret + agentid。
+type WorkWechatAppConfig struct {
+	CorpID  string `json:"corpid"`
+	Secret  string `json:"secret"`
+	AgentID int    `json:"agentid"`
+	ToUser  string `json:"to_user"`  // 成员 ID，多个用 | 分隔；@all 表示全部
+	ToParty string `json:"to_party"` // 部门 ID（可选）
+	ToTag   string `json:"to_tag"`   // 标签 ID（可选）
+}
+
+// GoogleChatConfig Google Chat 配置（Workspace 群）。
+type GoogleChatConfig struct {
+	WebhookURL string `json:"webhook_url"` // Chat webhook URL（含 key/token）
+}
+
+// MSTeamsConfig Microsoft Teams 配置（Incoming Webhook / Workflows）。
+type MSTeamsConfig struct {
+	WebhookURL string `json:"webhook_url"`
+}
+
+// MattermostConfig Mattermost 配置（自建）。
+type MattermostConfig struct {
+	WebhookURL string `json:"webhook_url"`
+	Channel    string `json:"channel"`  // 指定频道（可选）
+	Username   string `json:"username"` // 显示名（可选）
+}
+
+// RocketChatConfig Rocket.Chat 配置（自建）。
+type RocketChatConfig struct {
+	WebhookURL string `json:"webhook_url"`
+	Channel    string `json:"channel"` // 指定频道（可选）
+}
+
+// PushbulletConfig Pushbullet 配置。
+type PushbulletConfig struct {
+	AccessToken string `json:"access_token"` // Access Token（o. 开头）
+	DeviceIDen  string `json:"device_iden"`  // 指定设备（可选）
+	ChannelTag  string `json:"channel_tag"`  // 指定频道（可选）
+}
+
+// SimplepushConfig Simplepush 配置。
+type SimplepushConfig struct {
+	Key   string `json:"key"`   // Simplepush Key
+	Event string `json:"event"` // 事件通道名（可选）
+}
+
+// ZulipConfig Zulip 配置。
+type ZulipConfig struct {
+	Server string `json:"server"`  // 组织地址，如 https://org.zulipchat.com
+	Email  string `json:"email"`   // 机器人邮箱
+	APIKey string `json:"api_key"` // 机器人 API Key
+	Stream string `json:"stream"`  // 频道名
+	Topic  string `json:"topic"`   // 话题（可选）
+}
+
+// MatrixConfig Matrix 配置。
+type MatrixConfig struct {
+	Homeserver  string `json:"homeserver"`   // 如 https://matrix.example.com
+	AccessToken string `json:"access_token"` // 用户/机器人 access token
+	RoomID      string `json:"room_id"`      // 房间 ID
+}
+
+// MastodonConfig Mastodon 配置。
+type MastodonConfig struct {
+	Instance    string `json:"instance"`     // 实例地址
+	AccessToken string `json:"access_token"` // 访问令牌
+	Visibility  string `json:"visibility"`   // public/unlisted/private/direct（可选）
+}
+
+// TwilioSMSConfig Twilio 短信配置。
+type TwilioSMSConfig struct {
+	AccountSID string   `json:"account_sid"`
+	AuthToken  string   `json:"auth_token"`
+	From       string   `json:"from"` // 发送号码
+	To         []string `json:"to"`   // 接收号码
+}
+
+// QmsgConfig Qmsg酱（QQ）配置。机器人 QQ 向用户或群推送。
+type QmsgConfig struct {
+	Key  string `json:"key"`  // Qmsg Key
+	QQ   string `json:"qq"`   // 目标 QQ（好友/群，可选，默认推给自己）
+	Type string `json:"type"` // send（私聊）/ group（群，可选）
+}
+
+// PushMeConfig PushMe 配置（微信/QQ 手机推送）。
+type PushMeConfig struct {
+	PushKey string `json:"push_key"`
+	Title   string `json:"title"`   // 标题（可选）
+	Content string `json:"content"` // 正文（可选）
+}
+
+// WebexConfig Cisco Webex 配置。
+type WebexConfig struct {
+	AccessToken string `json:"access_token"` // Bot access token
+	RoomID      string `json:"room_id"`      // 目标房间 ID
+}
+
+// PagerDutyConfig PagerDuty Events API v2 配置。
+type PagerDutyConfig struct {
+	RoutingKey string `json:"routing_key"` // 服务集成 Routing Key
+	Severity   string `json:"severity"`    // info/warning/error/critical（可选）
+}
+
+// OpsGenieConfig Opsgenie 配置。
+type OpsGenieConfig struct {
+	APIKey   string `json:"api_key"`  // API 集成 Key
+	Region   string `json:"region"`   // us / eu（可选，默认 us）
+	Priority string `json:"priority"` // 优先级（可选）
+}
+
+// SlackBotConfig Slack Bot API 配置（可发到任意频道，支持私有频道）。
+type SlackBotConfig struct {
+	BotToken string `json:"bot_token"` // xoxb-...
+	Channel  string `json:"channel"`   // 频道 ID 或名称
+}
+
+// PushsaferConfig Pushsafer 配置。
+type PushsaferConfig struct {
+	PrivateKey string `json:"private_key"` // Pushsafer 私钥
+	Device     string `json:"device"`      // 设备 ID（可选，默认全部）
+}
+
+// FeishuAppConfig 飞书应用消息配置（自建应用）。
+type FeishuAppConfig struct {
+	AppID     string `json:"app_id"`
+	AppSecret string `json:"app_secret"`
+	ReceiveID string `json:"receive_id"` // open_id / user_id / chat_id
+	IDType    string `json:"id_type"`    // open_id / user_id / chat_id（默认 open_id）
+}
+
+// DingTalkAppConfig 钉钉应用消息配置。
+type DingTalkAppConfig struct {
+	AppKey    string   `json:"app_key"`
+	AppSecret string   `json:"app_secret"`
+	AgentID   int      `json:"agent_id"`
+	UserIDs   []string `json:"user_ids"` // 接收成员 userid 列表
+}
+
+// DiscordBotConfig Discord Bot 配置。
+type DiscordBotConfig struct {
+	BotToken  string `json:"bot_token"`
+	ChannelID string `json:"channel_id"`
 }
 
 // TableName 指定表名

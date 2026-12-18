@@ -9,6 +9,10 @@ import (
 	"time"
 )
 
+// telegramAPIBaseURL 是 Telegram Bot API 的基础地址。
+// 作为包级变量而非常量，便于测试把请求指向 httptest.Server，不影响生产行为。
+var telegramAPIBaseURL = "https://api.telegram.org"
+
 // TelegramNotifier Telegram 通知发送器
 type TelegramNotifier struct {
 	client *http.Client
@@ -43,7 +47,7 @@ func (n *TelegramNotifier) Send(config TelegramConfig, data NotificationData) er
 	message := replaceTemplateVariables(config.MessageTemplate, data)
 
 	// 构建 API URL
-	apiURL := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", config.BotToken)
+	apiURL := fmt.Sprintf("%s/bot%s/sendMessage", telegramAPIBaseURL, config.BotToken)
 
 	// 构建请求体
 	payload := map[string]interface{}{

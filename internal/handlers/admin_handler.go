@@ -48,9 +48,14 @@ func (h *AdminHandler) BanUser(c *gin.Context) {
 		return
 	}
 
-	// 获取当前管理员ID
+	// 获取当前管理员ID。AdminMiddleware 正常会先写入 user，但 handler 自身不应
+	// 依赖「上下文一定有 User」——无保护的类型断言在上下文缺失时会直接 panic。
 	adminUser, _ := c.Get("user")
-	admin := adminUser.(models.User)
+	admin, ok := adminUser.(models.User)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
 
 	if err := h.adminService.BanUser(uint(userID), admin.ID); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})

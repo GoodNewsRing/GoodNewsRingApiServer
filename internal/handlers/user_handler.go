@@ -2,10 +2,12 @@ package handlers
 
 import (
 	"net/http"
-	"os"
+	"net/url"
 	"strings"
 
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/config"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/services"
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/sso"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/pkg/auth"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/pkg/github"
 	"github.com/gin-gonic/gin"
@@ -21,11 +23,16 @@ func NewUserHandler() *UserHandler {
 	}
 }
 
-// GitHub登录回调
+// GitHub登录回调。前端点击登录时先请求 /api/auth/github/login 拿 state 并写进
+// HttpOnly cookie，回调时逐值比对，避免「把攻击者授权码塞给受害者」的登录 CSRF。
 func (h *UserHandler) GitHubCallback(c *gin.Context) {
 	code := c.Query("code")
 	if code == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Authorization code is required"})
+		return
+	}
+	if !h.validateGitHubState(c) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid or missing OAuth state"})
 		return
 	}
 
@@ -45,17 +52,7 @@ func (h *UserHandler) GitHubCallback(c *gin.Context) {
 
 	// 检查用户是否被封禁
 	if user.IsBanned {
-		// 重定向到前端并携带错误信息
-		frontendURL := os.Getenv("FRONTEND_URL")
-		if frontendURL == "" {
-			if c.Request.Host == "api.goodnewsring.online" || c.Request.Host == "goodnewsring.online" {
-				frontendURL = "https://goodnewsring.online"
-			} else {
-				frontendURL = "http://localhost:58307"
-			}
-		}
-		redirectURL := frontendURL + "/login?error=user_banned"
-		c.Redirect(http.StatusFound, redirectURL)
+		redirectLoginError(c, "user_banned")
 		return
 	}
 
@@ -66,17 +63,8 @@ func (h *UserHandler) GitHubCallback(c *gin.Context) {
 		return
 	}
 
-	// 重定向到前端并携带token
-	frontendURL := os.Getenv("FRONTEND_URL")
-	if frontendURL == "" {
-		// 根据请求的Host动态确定前端URL
-		if c.Request.Host == "api.goodnewsring.online" || c.Request.Host == "goodnewsring.online" {
-			frontendURL = "https://goodnewsring.online"
-		} else {
-			frontendURL = "http://localhost:58307" // 开发环境默认值
-		}
-	}
-	redirectURL := frontendURL + "/login?token=" + token
+	// 重定向到前端并携带token（前端地址解析与 SSO 共用同一套逻辑）
+	redirectURL := sso.FrontendURL(requestIsHTTPS(c), c.Request.Host) + "/login?token=" + url.QueryEscape(token)
 	c.Redirect(http.StatusFound, redirectURL)
 }
 
@@ -163,9 +151,11 @@ func (h *UserHandler) RefreshJWTToken(c *gin.Context) {
 
 // 游客模式登录
 func (h *UserHandler) GuestLogin(c *gin.Context) {
-	// 检查是否启用了游客模式
-	guestModeEnabled := os.Getenv("GUEST_MODE_ENABLED")
-	if guestModeEnabled != "true" && guestModeEnabled != "1" {
+	// 检查是否启用了游客模式。以 config.AppConfig 为准，保证与建库时是否创建
+	// Guest 用户、以及 GET /config/guest-mode 的判断完全一致；直接读原始环境变量
+	// 会与默认值（未设置时为 true）分叉，出现「库里有 Guest 但登录仍被禁」。
+	guestModeEnabled := config.AppConfig != nil && config.AppConfig.GuestModeEnabled
+	if !guestModeEnabled {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Guest mode is not enabled"})
 		return
 	}

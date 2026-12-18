@@ -107,6 +107,11 @@ func (w *RetryWorker) ProcessRetries() {
 	log.Printf("发现 %d 条待重试通知", len(records))
 
 	for _, record := range records {
+		// 原子领取（CAS）：传入自己读到的旧状态，只有行仍处于该状态时才抢到。
+		claimed, err := w.recordService.ClaimForRetry(record.ID, record.Status, time.Now().Add(5*time.Minute))
+		if err != nil || !claimed {
+			continue
+		}
 		w.processRetry(&record)
 	}
 }
@@ -127,7 +132,9 @@ func (w *RetryWorker) processRetry(record *models.NotificationRecord) {
 		maxRetries = 3 // 默认3次
 	}
 
-	if record.RetryCount >= maxRetries {
+	// ClaimForRetry 领取时已把 retry_count +1，这里以 +1 后的次数判断是否还有机会。
+	attempt := record.RetryCount + 1
+	if attempt >= maxRetries {
 		log.Printf("通知已达最大重试次数 (记录ID: %d, 重试次数: %d)", record.ID, record.RetryCount)
 		w.recordService.MarkAsFailed(record.ID, "已达最大重试次数")
 		return
@@ -159,7 +166,7 @@ func (w *RetryWorker) processRetry(record *models.NotificationRecord) {
 		}
 
 		// 检查是否还有重试机会
-		if record.RetryCount+1 >= maxRetries {
+		if attempt >= maxRetries {
 			w.recordService.MarkAsFailed(record.ID, err.Error())
 			return
 		}
@@ -171,9 +178,12 @@ func (w *RetryWorker) processRetry(record *models.NotificationRecord) {
 		}
 		nextRetryAt := w.CalculateNextRetryTime(record.RetryCount+1, retryInterval)
 
-		// 更新记录
+		// 更新记录。
+		// 状态必须是 retrying：记录如果是 pending 或其它状态，只写 retry_count 会
+		// 让 GetPendingRetries（status=retrying）再也捞不到它，重试链就此中断。
+		// retry_count 已在领取时自增，这里只写状态、下次时间与错误。
 		w.recordService.UpdateRecord(record.ID, map[string]interface{}{
-			"retry_count":   record.RetryCount + 1,
+			"status":        models.NotificationStatusRetrying,
 			"next_retry_at": nextRetryAt,
 			"error_message": err.Error(),
 		})

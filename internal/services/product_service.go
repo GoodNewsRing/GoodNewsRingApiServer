@@ -48,11 +48,13 @@ func (s *ProductService) UpdateProduct(productID uint, name, description, github
 
 func (s *ProductService) GetUserProducts(userID uint) ([]models.Product, error) {
 	var products []models.Product
+	// 租户隔离兜底：只有与用户同租户的产品才会被列出。
 	err := database.DB.Preload("Owner").Preload("Members.User").Preload("Metrics").
 		Joins("LEFT JOIN product_members ON products.id = product_members.product_id").
-		Where("product_members.user_id = ? OR products.owner_id = ?", userID, userID).
+		Where("(product_members.user_id = ? OR products.owner_id = ?)", userID, userID).
+		Where("products.tenant_id = (SELECT tenant_id FROM users WHERE id = ?)", userID).
 		Group("products.id").
-		Order("created_at DESC").
+		Order("products.created_at DESC").
 		Find(&products).Error
 	return products, err
 }
@@ -85,16 +87,47 @@ func (s *ProductService) GetProductMembers(productID uint) ([]models.ProductMemb
 }
 
 // IsUserProductMember 检查用户是否为产品成员
+// IsUserProductMember 判断用户是否为产品成员。租户隔离在这里统一兜底：
+// 产品与用户必须同租户，否则一律视为无权限，避免每个 handler 各自漏判。
 func (s *ProductService) IsUserProductMember(productID, userID uint) bool {
+	if !sameTenant(productID, userID) {
+		return false
+	}
 	var count int64
 	database.DB.Model(&models.ProductMember{}).Where("product_id = ? AND user_id = ?", productID, userID).Count(&count)
 	return count > 0
 }
 
+// IsUserProductOwner 判断用户是否为产品所有者（同样带租户校验）。
 func (s *ProductService) IsUserProductOwner(productID, userID uint) bool {
+	if !sameTenant(productID, userID) {
+		return false
+	}
 	var count int64
 	database.DB.Model(&models.Product{}).Where("id = ? AND owner_id = ?", productID, userID).Count(&count)
 	return count > 0
+}
+
+// sameTenant 判断产品与用户是否属于同一租户。
+// 任何一侧查不到都返回 false，让越权/异常落到拒绝分支。
+func sameTenant(productID, userID uint) bool {
+	var row struct {
+		ProductTenant uint
+		UserTenant    uint
+	}
+	err := database.DB.Raw("SELECT p.tenant_id AS product_tenant, u.tenant_id AS user_tenant "+
+		"FROM products p JOIN users u ON u.id = ? WHERE p.id = ? AND p.deleted_at IS NULL AND u.deleted_at IS NULL",
+		userID, productID).Scan(&row).Error
+	if err != nil {
+		return false
+	}
+	// Scan 未命中时结构体为零值；用额外的存在性查询区分「同租户 0」与「不存在」。
+	var exists int64
+	database.DB.Model(&models.Product{}).Where("id = ?", productID).Count(&exists)
+	if exists == 0 {
+		return false
+	}
+	return row.ProductTenant == row.UserTenant
 }
 
 // GetUserTeamMembersCount 获取用户参与的所有产品的团队成员总数（去重）
@@ -173,6 +206,15 @@ func (s *ProductService) DeleteProduct(productID uint) error {
 			tx.Rollback()
 		}
 	}()
+
+	// 软删除产品指标下的提醒（提醒按 metric_id 关联，没有 product_id 外键）。
+	// 只删指标会让提醒变成孤儿，清理脚本与统计都会继续看到它们。
+	if err := tx.Where("metric_id IN (?)",
+		tx.Model(&models.Metric{}).Select("id").Where("product_id = ?", productID)).
+		Delete(&models.MetricAlert{}).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
 
 	// 软删除产品相关的指标
 	if err := tx.Where("product_id = ?", productID).Delete(&models.Metric{}).Error; err != nil {

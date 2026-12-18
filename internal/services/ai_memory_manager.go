@@ -3,7 +3,10 @@ package services
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 )
@@ -50,6 +53,61 @@ func (m *AIMemoryManager) refreshConversation(user models.User, conv *models.AIC
 	}
 }
 
+// memoryRefreshMinInterval 同一会话两次后台刷新的最小间隔。
+// 用户连发消息时，不必每一条都跑一遍摘要+提炼：那段对话没有实质变化。
+var memoryRefreshMinInterval = 60 * time.Second
+
+var (
+	memoryRefreshMu       sync.Mutex
+	memoryRefreshLastRun  = map[uint]time.Time{}
+	memoryRefreshInFlight = map[uint]bool{}
+)
+
+// refreshMemoryAsync 把记忆刷新放到后台执行。
+//
+// 三个约束：
+//  1. 不阻塞本次 Plan：摘要与提炼各自是一次 60s 超时的 Chat 调用；
+//  2. 同一会话串行：并发提炼会把同一批消息写两遍，去重靠精确文本匹配并不可靠；
+//  3. 最小间隔：连发消息时大部分刷新是没有新信息的纯浪费。
+//
+// conv 必须在调用前深拷贝（这里只读字段与消息内容），调用方传的是刚查出来的对象，
+// 不会被后续写库影响。
+func refreshMemoryAsync(user models.User, conv *models.AIConversation) {
+	if conv == nil {
+		return
+	}
+
+	memoryRefreshMu.Lock()
+	if memoryRefreshInFlight[conv.ID] {
+		memoryRefreshMu.Unlock()
+		return
+	}
+	if last, ok := memoryRefreshLastRun[conv.ID]; ok && time.Since(last) < memoryRefreshMinInterval {
+		memoryRefreshMu.Unlock()
+		return
+	}
+	memoryRefreshInFlight[conv.ID] = true
+	memoryRefreshLastRun[conv.ID] = time.Now()
+	memoryRefreshMu.Unlock()
+
+	done := func() {
+		memoryRefreshMu.Lock()
+		memoryRefreshInFlight[conv.ID] = false
+		memoryRefreshMu.Unlock()
+	}
+
+	go func() {
+		defer done()
+		defer func() {
+			// 记忆提炼里的 panic 不能带崩整个进程：那是一条后台增强链路。
+			if r := recover(); r != nil {
+				log.Printf("[AI] 记忆刷新 panic: %v", r)
+			}
+		}()
+		NewAIMemoryManager().refreshConversation(user, conv)
+	}()
+}
+
 // maybeSummarize 在消息足够多时，把最近 keep 轮之外的内容压成摘要。
 func (m *AIMemoryManager) maybeSummarize(user models.User, conv *models.AIConversation) error {
 	if len(conv.Messages) <= summaryThreshold {
@@ -75,7 +133,13 @@ func (m *AIMemoryManager) maybeSummarize(user models.User, conv *models.AIConver
 	}
 	prompt += "新增对话：\n" + lines.String()
 
-	reply, err := m.setting.Chat([]chatMessage{
+	reply, err := m.setting.ChatWithMeta(ChatMeta{
+		Kind:           models.AIUsageSummary,
+		UserID:         user.ID,
+		ConversationID: conv.ID,
+		// 摘要不需要重试太多：失败就等下一轮再折，不要为后台增强拖长队列。
+		MaxAttempts: 2,
+	}, []chatMessage{
 		{Role: "system", Content: "你是一个严谨的对话摘要器，只输出摘要正文。"},
 		{Role: "user", Content: prompt},
 	})
@@ -133,7 +197,13 @@ func (m *AIMemoryManager) maybeExtractMemories(user models.User, conv *models.AI
 - 没有可提取的就输出 {"memories":[]}。只输出 JSON。`
 	userMsg := "已有记忆：\n" + have.String() + "\n对话：\n" + lines.String()
 
-	reply, err := m.setting.Chat([]chatMessage{
+	reply, err := m.setting.ChatWithMeta(ChatMeta{
+		Kind:           models.AIUsageMemory,
+		UserID:         user.ID,
+		ConversationID: conv.ID,
+		JSONMode:       true,
+		MaxAttempts:    2,
+	}, []chatMessage{
 		{Role: "system", Content: system},
 		{Role: "user", Content: userMsg},
 	})

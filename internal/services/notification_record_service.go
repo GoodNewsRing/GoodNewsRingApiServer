@@ -129,24 +129,107 @@ func (s *NotificationRecordService) GetConfigStats(configID uint) (*models.Notif
 		stats.LastSentAt = &lastRecord.CreatedAt
 	}
 
-	// 计算成功率和健康状态
+	// 最近一次手动测试：这是「渠道当前可用性」最直接的证据。
+	var manual models.NotificationTestResult
+	if err := s.db.Model(&models.NotificationTestResult{}).
+		Where("notification_config_id = ?", configID).
+		Order("created_at DESC, id DESC").First(&manual).Error; err == nil {
+		stats.LastManualAt = &manual.CreatedAt
+		ok := manual.Success
+		stats.LastManualSuccess = &ok
+	}
+
+	// 最近一次真实成功与失败（用于回答「最近还能不能真的送达」）。
+	var lastSuccess models.NotificationRecord
+	if err := s.db.Model(&models.NotificationRecord{}).
+		Where("notification_config_id = ? AND status = ?", configID, models.NotificationStatusSuccess).
+		Order("created_at DESC, id DESC").First(&lastSuccess).Error; err == nil {
+		stats.LastSuccessAt = &lastSuccess.CreatedAt
+	}
+
+	var lastFailure models.NotificationRecord
+	if err := s.db.Model(&models.NotificationRecord{}).
+		Where("notification_config_id = ? AND status = ?", configID, models.NotificationStatusFailed).
+		Order("created_at DESC, id DESC").First(&lastFailure).Error; err == nil {
+		stats.LastFailureAt = &lastFailure.CreatedAt
+		stats.LastError = lastFailure.ErrorMessage
+	}
+
+	// 手动测试失败也是失败证据，且通常是最新的错误原因；以更晚者为准。
+	var manualFailure models.NotificationTestResult
+	if err := s.db.Model(&models.NotificationTestResult{}).
+		Where("notification_config_id = ? AND success = ?", configID, false).
+		Order("created_at DESC, id DESC").First(&manualFailure).Error; err == nil {
+		if stats.LastFailureAt == nil || manualFailure.CreatedAt.After(*stats.LastFailureAt) {
+			stats.LastFailureAt = &manualFailure.CreatedAt
+			stats.LastError = manualFailure.ErrorMessage
+		}
+	}
+
+	// 计算成功率、健康状态与可用性
 	stats.CalculateSuccessRate()
 	stats.DetermineHealth()
+	stats.DetermineAvailability()
 
 	return stats, nil
 }
 
-// GetPendingRetries 获取待重试的记录
+// RecordManualTest 记录一次手动测试结果。
+// 测试与指标无关，单独存 notification_test_results，避免触发记录表的指标外键。
+func (s *NotificationRecordService) RecordManualTest(configID uint, err error) error {
+	result := &models.NotificationTestResult{
+		NotificationConfigID: configID,
+		Success:              err == nil,
+	}
+	if err != nil {
+		result.ErrorMessage = err.Error()
+	}
+	return s.db.Create(result).Error
+}
+
+// GetPendingRetries 获取待重试的记录。
+//
+// 除 retrying 外，也捞「卡住的 pending」：首次发送时先建 pending 记录、再调外部渠道，
+// 若进程在两步之间崩溃（或渠道超时前进程被重启），记录会永久停在 pending，
+// 既不在重试队列、也不会再发，通知静默丢失。超过 grace 仍未进入终态的 pending
+// 视为发送中途失败，按重试处理。grace 取 5 分钟，避免与正在发送的记录抢跑
+// （单次渠道调用超时为 30s）。
 func (s *NotificationRecordService) GetPendingRetries() ([]models.NotificationRecord, error) {
 	var records []models.NotificationRecord
 	now := time.Now()
+	staleBefore := now.Add(-5 * time.Minute)
 
-	err := s.db.Where("status = ? AND next_retry_at <= ?", models.NotificationStatusRetrying, now).
+	err := s.db.Where(
+		"(status = ? AND next_retry_at <= ?) OR (status = ? AND created_at <= ?) OR (status = ? AND next_retry_at <= ?)",
+		models.NotificationStatusRetrying, now,
+		models.NotificationStatusPending, staleBefore,
+		models.NotificationStatusProcessing, now,
+	).
 		Preload("NotificationConfig").
 		Preload("Metric").
 		Find(&records).Error
 
 	return records, err
+}
+
+// ClaimForRetry 原子领取一条待重试记录。
+// 只有把 next_retry_at 推到未来的那一次 UPDATE 能成功（RowsAffected=1），
+// 多个 worker 并发处理同一批记录时，同一条只会被一个 worker 发送。
+// 领取时观察到的「可领取状态」集合。调用方传入自己看到的旧状态，
+// UPDATE 只在该行仍处于那个旧状态时才生效——两个 worker 同时读到 retrying，
+// 先到的把它改成 processing，后到的 WHERE 不再命中，RowsAffected=0。
+func (s *NotificationRecordService) ClaimForRetry(recordID uint, fromStatus string, until time.Time) (bool, error) {
+	res := s.db.Model(&models.NotificationRecord{}).
+		Where("id = ? AND status = ?", recordID, fromStatus).
+		Updates(map[string]interface{}{
+			"status":        models.NotificationStatusProcessing,
+			"next_retry_at": until,
+			"retry_count":   gorm.Expr("retry_count + 1"),
+		})
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected == 1, nil
 }
 
 // MarkAsRetrying 标记为重试中
@@ -182,12 +265,35 @@ func (s *NotificationRecordService) MarkAsFailed(recordID uint, errorMessage str
 		}).Error
 }
 
-// GetLastNotificationTime 获取指定配置和指标的最后通知时间
+// getLastActivityTime 返回「最近一次发送活动」时间（含 pending/retrying）。
+//
+// 静默期必须看「发送活动」而不是「发送成功」：真实发送是异步且慢的，
+// 两条并发事件在第一条发送完成前都看不到成功记录，会各自发送一次，
+// 静默期形同虚设。发送前先落一条 pending 记录，就把它计为占位。
+func (s *NotificationRecordService) getLastActivityTime(configID, metricID uint) (*time.Time, error) {
+	var record models.NotificationRecord
+	err := s.db.Where("notification_config_id = ? AND metric_id = ?", configID, metricID).
+		Order("created_at DESC, id DESC").
+		First(&record).Error
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &record.CreatedAt, nil
+}
+
+// GetLastNotificationTime 获取指定配置和指标的最后通知时间。
+//
+// 以 updated_at 为准而不是 created_at：记录创建于首次尝试，重试可能在数十分钟后
+// 才成功；用创建时间会让静默期从「第一次失败」而不是「真正送达」起算，
+// 提前失效、重复打扰。updated_at 在 MarkAsSuccess 时刷新为成功时刻。
 func (s *NotificationRecordService) GetLastNotificationTime(configID, metricID uint) (*time.Time, error) {
 	var record models.NotificationRecord
 	err := s.db.Where("notification_config_id = ? AND metric_id = ? AND status = ?",
 		configID, metricID, models.NotificationStatusSuccess).
-		Order("created_at DESC").
+		Order("updated_at DESC").
 		First(&record).Error
 
 	if err != nil {
@@ -197,7 +303,7 @@ func (s *NotificationRecordService) GetLastNotificationTime(configID, metricID u
 		return nil, err
 	}
 
-	return &record.CreatedAt, nil
+	return &record.UpdatedAt, nil
 }
 
 // CleanupOldRecords 清理旧记录（保留最近N天的记录）
@@ -205,4 +311,22 @@ func (s *NotificationRecordService) CleanupOldRecords(retentionDays int) (int64,
 	cutoffTime := time.Now().AddDate(0, 0, -retentionDays)
 	result := s.db.Where("created_at < ?", cutoffTime).Delete(&models.NotificationRecord{})
 	return result.RowsAffected, result.Error
+}
+
+// GetAvailability 返回某条通知配置的可用性摘要（供列表页一次展示）。
+func (s *NotificationRecordService) GetAvailability(configID uint) *models.NotificationStats {
+	stats, err := s.GetConfigStats(configID)
+	if err != nil {
+		return &models.NotificationStats{Availability: models.AvailabilityUnknown}
+	}
+	return stats
+}
+
+// GetAvailabilityForConfigs 批量返回可用性，避免列表页 N+1。
+func (s *NotificationRecordService) GetAvailabilityForConfigs(configIDs []uint) map[uint]*models.NotificationStats {
+	out := make(map[uint]*models.NotificationStats, len(configIDs))
+	for _, id := range configIDs {
+		out[id] = s.GetAvailability(id)
+	}
+	return out
 }

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -41,6 +42,12 @@ func (h *ProductHandler) CreateProduct(c *gin.Context) {
 	}
 
 	product.OwnerID = userID.(uint)
+	// 产品归属创建者所在租户，后续所有访问校验都以该字段为准。
+	if userVal, ok := c.Get("user"); ok {
+		if u, ok := userVal.(models.User); ok {
+			product.TenantID = u.TenantID
+		}
+	}
 
 	if err := h.productService.CreateProduct(&product); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create product"})
@@ -448,7 +455,19 @@ func (h *ProductHandler) createGitHubMetrics(product *models.Product) error {
 			Unit:        "个",
 			Description: "GitHub仓库的开放Pull Request数量",
 		},
+		{
+			Name:        "GitHub Watchers",
+			Type:        "github_watch",
+			Unit:        "个",
+			Description: "GitHub仓库的Watcher数量",
+		},
 	}
+
+	// 指标 Config 必须写成 {"repositoryUrl": ...}：手动同步（SyncGitHubData）、
+	// 提醒变量里的 ${repo_name}、AI 助手的同步动作都按这个字段名解析。
+	// 历史实现存的是裸 URL，导致「手动同步」一直报「GitHub repository URL not configured」。
+	configBytes, _ := json.Marshal(map[string]string{"repositoryUrl": product.GithubRepo})
+	configJSON := string(configBytes)
 
 	// 为每个指标创建记录
 	for _, metricDef := range githubMetrics {
@@ -459,7 +478,7 @@ func (h *ProductHandler) createGitHubMetrics(product *models.Product) error {
 			Unit:        metricDef.Unit,
 			Description: metricDef.Description,
 			Enabled:     true,
-			Config:      product.GithubRepo, // 将GitHub仓库URL存储在Config字段中
+			Config:      configJSON, // {"repositoryUrl": "https://github.com/owner/repo"}
 		}
 
 		if err := h.metricService.CreateMetric(&metric); err != nil {
