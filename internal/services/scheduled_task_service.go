@@ -289,6 +289,12 @@ func (s *ScheduledTaskService) GetGitHubTaskLogs(page, pageSize int) (map[string
 // InitializeDefaultTasks 初始化默认任务
 func (s *ScheduledTaskService) InitializeDefaultTasks() error {
 	// 清理旧的单个指标任务
+	//
+	// 注意：这里**不能**再删除「所有非批量任务」。历史上它这么做过，导致每次
+	// 进程启动都把系统默认任务软删一遍再重建，任务表每次重启增长 4~5 行
+	// （2026-12-19 在演示库上实测到 5 条重复的 daily_digest 记录）。
+	// 旧逻辑的真实目标只是「删掉 per-metric 的旧 http_pull 任务」，
+	// 由 cleanupLegacyHttpPullTasks 里的 type = http_pull 精确匹配完成。
 	if err := s.cleanupLegacyHttpPullTasks(); err != nil {
 		return fmt.Errorf("清理旧的HTTP Pull任务失败: %v", err)
 	}
@@ -308,8 +314,9 @@ func (s *ScheduledTaskService) InitializeDefaultTasks() error {
 
 // cleanupLegacyHttpPullTasks 清理旧的单个指标HTTP Pull任务和其他不需要的任务
 func (s *ScheduledTaskService) cleanupLegacyHttpPullTasks() error {
-	// 删除所有非HTTP Pull批量任务类型的任务
-	result := database.DB.Where("type != ?", models.TaskTypeHttpPullBatch).Delete(&models.ScheduledTask{})
+	// 只删历史上「每个指标一个」的 http_pull 任务；其余系统任务原地保留，
+	// 由 createSystemDefaultTasks 更新而不是重建，避免软删行无限增长。
+	result := database.DB.Where("type = ?", "http_pull").Delete(&models.ScheduledTask{})
 	if result.Error != nil {
 		return fmt.Errorf("删除旧任务失败: %v", result.Error)
 	}
@@ -359,14 +366,22 @@ func (s *ScheduledTaskService) createSystemDefaultTasks() error {
 	}
 
 	for _, task := range defaultTasks {
-		// 检查任务是否已存在
+		// 已存在则原地更新（描述/表达式/状态以代码为准），不软删重建。
 		var existingTask models.ScheduledTask
-		if err := database.DB.Where("name = ? AND type = ?", task.Name, task.Type).
-			First(&existingTask).Error; err == nil {
-			continue // 任务已存在，跳过
+		where := database.DB.Where("name = ? AND type = ?", task.Name, task.Type).First(&existingTask)
+		if where.Error == nil {
+			// 只同步展示与调度相关的字段，不动运行统计（run_count 等）。
+			updates := map[string]interface{}{
+				"description": task.Description,
+				"cron_expr":   task.CronExpr,
+				"config":      task.Config,
+			}
+			if err := database.DB.Model(&models.ScheduledTask{}).
+				Where("id = ?", existingTask.ID).Updates(updates).Error; err != nil {
+				return fmt.Errorf("更新默认任务失败: %v", err)
+			}
+			continue
 		}
-
-		// 创建新任务
 		if err := database.DB.Create(&task).Error; err != nil {
 			return fmt.Errorf("创建默认任务失败: %v", err)
 		}

@@ -579,3 +579,36 @@ func TestDeleteTaskDeleteError(t *testing.T) {
 		t.Fatalf("expected delete error")
 	}
 }
+
+// TestInitializeDefaultTasksDoesNotGrowRows 每次启动不能新增任务行。
+//
+// 历史缺陷：cleanupLegacyHttpPullTasks 删除「所有非批量任务」，导致每次重启
+// 都把系统任务软删再重建，任务表每次启动增长数行（实测演示库积累到 5 条
+// daily_digest）。这里连跑三次初始化，断言未软删行数不变。
+func TestInitializeDefaultTasksDoesNotGrowRows(t *testing.T) {
+	db := newServices1DB(t)
+	svc := NewScheduledTaskService()
+
+	if err := svc.InitializeDefaultTasks(); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	var live1, total1 int64
+	db.Model(&models.ScheduledTask{}).Count(&live1)
+	db.Unscoped().Model(&models.ScheduledTask{}).Count(&total1)
+
+	for i := 0; i < 2; i++ {
+		if err := svc.InitializeDefaultTasks(); err != nil {
+			t.Fatalf("re-init: %v", err)
+		}
+	}
+	var live2, total2 int64
+	db.Model(&models.ScheduledTask{}).Count(&live2)
+	db.Unscoped().Model(&models.ScheduledTask{}).Count(&total2)
+
+	if live1 != live2 {
+		t.Fatalf("live task rows changed: %d -> %d", live1, live2)
+	}
+	if total1 != total2 {
+		t.Fatalf("task rows grew on restart: %d -> %d (soft-deleted rows pile up)", total1, total2)
+	}
+}
