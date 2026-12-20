@@ -453,3 +453,66 @@ func TestH1UnpinProductDeleteFail(t *testing.T) {
 		t.Fatalf("unexpected: %v", body)
 	}
 }
+
+// ---------- UpdatePinnedProductDisplay ----------
+
+func TestH1UpdatePinnedDisplay(t *testing.T) {
+	db := setupTestDBForH1(t)
+	owner := h1CreateUser(t, db, "dispown", "dispown@example.com")
+	product := h1CreateProduct(t, db, owner, "dispprod")
+	h1PinProduct(t, db, owner.ID, product.ID)
+
+	handler := NewPinnedProductHandler()
+	c, w := h1NewJSONContext("PUT", "/api/pinned-products/1/display",
+		`{"alias":"  短名 ","icon":"rocket","color":"#ff4d4f"}`)
+	h1SetParams(c, "id", strconv.FormatUint(uint64(product.ID), 10))
+	h1SetUser(c, owner)
+	handler.UpdatePinnedProductDisplay(c)
+
+	h1ExpectStatus(t, w, http.StatusOK)
+	var pin models.PinnedProduct
+	db.Where("user_id = ? AND product_id = ?", owner.ID, product.ID).First(&pin)
+	if pin.Alias != "短名" || pin.Icon != "rocket" || pin.Color != "#ff4d4f" {
+		t.Fatalf("展示设置未写入: %+v", pin)
+	}
+}
+
+func TestH1UpdatePinnedDisplayNotPinned(t *testing.T) {
+	db := setupTestDBForH1(t)
+	owner := h1CreateUser(t, db, "dispnp", "dispnp@example.com")
+	product := h1CreateProduct(t, db, owner, "dispnp")
+
+	handler := NewPinnedProductHandler()
+	c, w := h1NewJSONContext("PUT", "/api/pinned-products/1/display", `{"alias":"x"}`)
+	h1SetParams(c, "id", strconv.FormatUint(uint64(product.ID), 10))
+	h1SetUser(c, owner)
+	handler.UpdatePinnedProductDisplay(c)
+
+	h1ExpectStatus(t, w, http.StatusNotFound)
+}
+
+func TestH1UpdatePinnedDisplayInvalidBody(t *testing.T) {
+	handler := NewPinnedProductHandler()
+	c, w := h1NewJSONContext("PUT", "/api/pinned-products/1/display", `not-json`)
+	h1SetParams(c, "id", "1")
+	c.Set("user_id", uint(1))
+	handler.UpdatePinnedProductDisplay(c)
+	h1ExpectStatus(t, w, http.StatusBadRequest)
+}
+
+func TestH1UpdatePinnedDisplayInvalidID(t *testing.T) {
+	handler := NewPinnedProductHandler()
+	c, w := h1NewJSONContext("PUT", "/api/pinned-products/x/display", `{"alias":"x"}`)
+	h1SetParams(c, "id", "abc")
+	c.Set("user_id", uint(1))
+	handler.UpdatePinnedProductDisplay(c)
+	h1ExpectStatus(t, w, http.StatusBadRequest)
+}
+
+func TestH1UpdatePinnedDisplayUnauthorized(t *testing.T) {
+	handler := NewPinnedProductHandler()
+	c, w := h1NewJSONContext("PUT", "/api/pinned-products/1/display", `{"alias":"x"}`)
+	h1SetParams(c, "id", "1")
+	handler.UpdatePinnedProductDisplay(c)
+	h1ExpectStatus(t, w, http.StatusUnauthorized)
+}

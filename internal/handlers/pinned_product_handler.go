@@ -142,6 +142,38 @@ func (h *PinnedProductHandler) UpdatePinnedProductsOrder(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "Order updated successfully"})
 }
 
+// UpdatePinnedProductDisplay 更新 pin 的展示设置（简称 / 图标 / 颜色）
+func (h *PinnedProductHandler) UpdatePinnedProductDisplay(c *gin.Context) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	productID, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid product ID"})
+		return
+	}
+
+	var display services.PinnedProductDisplay
+	if err := c.ShouldBindJSON(&display); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	if err := h.pinnedProductService.UpdatePinnedProductDisplay(userID.(uint), uint(productID), display); err != nil {
+		if err.Error() == "product not pinned" {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Product not pinned"})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update pin display"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Pin display updated successfully"})
+}
+
 // CheckPinStatus 检查产品是否被pin
 func (h *PinnedProductHandler) CheckPinStatus(c *gin.Context) {
 	userID, exists := c.Get("user_id")

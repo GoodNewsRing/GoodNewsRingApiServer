@@ -2,6 +2,9 @@ package services
 
 import (
 	"errors"
+	"regexp"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
@@ -90,6 +93,84 @@ func (s *PinnedProductService) UpdatePinnedProductsOrder(userID uint, productOrd
 
 	return tx.Commit().Error
 }
+
+// PinnedProductDisplay 用户对顶栏展示的个性化设置。
+// Alias/Icon/Color 都是可选的覆盖值，空值表示「沿用默认」（产品名 / 默认图标 / 主题色）。
+type PinnedProductDisplay struct {
+	Alias string `json:"alias"`
+	Icon  string `json:"icon"`
+	Color string `json:"color"`
+}
+
+// pinnedIconKeys 是允许存库的图标 key，必须与前端
+// GoodNewsRingWebPage/src/components/PinIconPicker 的 PIN_ICON_OPTIONS 保持一致。
+// 后端不信任客户端传来的任意字符串：未知 key 直接落空值（回落默认图标），
+// 免得库列里塞进前端渲染不出来的东西。
+var pinnedIconKeys = map[string]bool{
+	"":        true, // 默认（产品图标）
+	"rocket":  true,
+	"fire":    true,
+	"thunder": true,
+	"star":    true,
+	"heart":   true,
+	"bell":    true,
+	"cart":    true,
+	"chart":   true,
+	"trophy":  true,
+	"lab":     true,
+	"globe":   true,
+	"cloud":   true,
+	"bug":     true,
+	"code":    true,
+	"flag":    true,
+}
+
+// normalizePinIcon 只接受已知 key，其余一律回落空值。
+func normalizePinIcon(icon string) string {
+	icon = strings.TrimSpace(icon)
+	if !pinnedIconKeys[icon] {
+		return ""
+	}
+	return icon
+}
+
+// normalizePinColor 只接受 #RGB / #RRGGBB 形式的十六进制色值（前端 ColorPicker
+// 统一转 hex 提交）。合法则统一成小写 #rrggbb，其余一律回落空值。
+func normalizePinColor(color string) string {
+	color = strings.TrimSpace(color)
+	if !pinHexColor.MatchString(color) {
+		return ""
+	}
+	return strings.ToLower(color)
+}
+
+var pinHexColor = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$`)
+
+// UpdatePinnedProductDisplay 更新某个 pin 的展示设置。
+//
+// 只允许改当前用户自己的 pin：WHERE 里同时带 user_id 与 product_id，
+// pin 数据是用户级隔离的，团队里别人 pin 同一个产品也不会被这里的更新命中。
+func (s *PinnedProductService) UpdatePinnedProductDisplay(userID, productID uint, display PinnedProductDisplay) error {
+	var pin models.PinnedProduct
+	if err := database.DB.Where("user_id = ? AND product_id = ?", userID, productID).
+		First(&pin).Error; err != nil {
+		return errors.New("product not pinned")
+	}
+
+	// 名称是单行展示，去掉首尾空白并限制长度，避免把整段描述塞进导航栏。
+	alias := strings.TrimSpace(display.Alias)
+	if utf8.RuneCountInString(alias) > pinnedAliasMaxRunes {
+		alias = string([]rune(alias)[:pinnedAliasMaxRunes])
+	}
+
+	return database.DB.Model(&pin).Updates(map[string]interface{}{
+		"alias": alias,
+		"icon":  normalizePinIcon(display.Icon),
+		"color": normalizePinColor(display.Color),
+	}).Error
+}
+
+const pinnedAliasMaxRunes = 32
 
 // IsProductPinned 检查产品是否被用户pin
 func (s *PinnedProductService) IsProductPinned(userID, productID uint) bool {

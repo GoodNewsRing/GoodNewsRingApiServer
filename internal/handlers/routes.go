@@ -205,6 +205,7 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		authenticated.GET("/products/:id/pin-status", middleware.RequireProductAccess(), pinnedProductHandler.CheckPinStatus)
 		authenticated.GET("/pinned-products", pinnedProductHandler.GetPinnedProducts)
 		authenticated.PUT("/pinned-products/order", pinnedProductHandler.UpdatePinnedProductsOrder)
+		authenticated.PUT("/pinned-products/:id/display", middleware.RequireProductAccess(), pinnedProductHandler.UpdatePinnedProductDisplay)
 
 		// 指标相关
 		authenticated.POST("/products/:id/metrics", middleware.RequireProductAccess(), metricHandler.CreateMetric)
