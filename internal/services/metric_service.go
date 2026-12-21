@@ -521,12 +521,16 @@ func (s *MetricService) ToggleMetricStatus(metricID uint, enabled bool) error {
 func (s *MetricService) GetUserActiveMetricsCount(userID uint) (int, error) {
 	var count int64
 
-	// 获取用户参与的所有产品ID
+	// 获取用户参与的所有产品ID。
+	// 必须显式过滤 products.deleted_at（与 product_members.deleted_at）：
+	// GORM 的软删只作用于 Find 的根模型，JOIN 进来的成员表与 owner_id 判断
+	// 都不受保护，少了这一条，已删产品的上报会继续被计入统计。
 	var productIDs []uint
 	err := database.DB.Model(&models.Product{}).
 		Select("products.id").
-		Joins("LEFT JOIN product_members ON products.id = product_members.product_id").
+		Joins("LEFT JOIN product_members ON products.id = product_members.product_id AND product_members.deleted_at IS NULL").
 		Where("product_members.user_id = ? OR products.owner_id = ?", userID, userID).
+		Where("products.deleted_at IS NULL").
 		Group("products.id").
 		Pluck("id", &productIDs).Error
 
@@ -550,12 +554,16 @@ func (s *MetricService) GetUserActiveMetricsCount(userID uint) (int, error) {
 
 // GetUserMonthlyGrowth 获取用户的本月增长百分比
 func (s *MetricService) GetUserMonthlyGrowth(userID uint) (float64, error) {
-	// 获取用户参与的所有产品ID
+	// 获取用户参与的所有产品ID。
+	// 必须显式过滤 products.deleted_at（与 product_members.deleted_at）：
+	// GORM 的软删只作用于 Find 的根模型，JOIN 进来的成员表与 owner_id 判断
+	// 都不受保护，少了这一条，已删产品的上报会继续被计入统计。
 	var productIDs []uint
 	err := database.DB.Model(&models.Product{}).
 		Select("products.id").
-		Joins("LEFT JOIN product_members ON products.id = product_members.product_id").
+		Joins("LEFT JOIN product_members ON products.id = product_members.product_id AND product_members.deleted_at IS NULL").
 		Where("product_members.user_id = ? OR products.owner_id = ?", userID, userID).
+		Where("products.deleted_at IS NULL").
 		Group("products.id").
 		Pluck("id", &productIDs).Error
 
@@ -610,12 +618,16 @@ func (s *MetricService) GetUserMonthlyGrowth(userID uint) (float64, error) {
 func (s *MetricService) GetUserRecentMetrics(userID uint, limit int) ([]models.Metric, error) {
 	var metrics []models.Metric
 
-	// 获取用户参与的所有产品ID
+	// 获取用户参与的所有产品ID。
+	// 必须显式过滤 products.deleted_at（与 product_members.deleted_at）：
+	// GORM 的软删只作用于 Find 的根模型，JOIN 进来的成员表与 owner_id 判断
+	// 都不受保护，少了这一条，已删产品的上报会继续被计入统计。
 	var productIDs []uint
 	err := database.DB.Model(&models.Product{}).
 		Select("products.id").
-		Joins("LEFT JOIN product_members ON products.id = product_members.product_id").
+		Joins("LEFT JOIN product_members ON products.id = product_members.product_id AND product_members.deleted_at IS NULL").
 		Where("product_members.user_id = ? OR products.owner_id = ?", userID, userID).
+		Where("products.deleted_at IS NULL").
 		Group("products.id").
 		Pluck("id", &productIDs).Error
 

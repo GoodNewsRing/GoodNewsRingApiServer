@@ -222,9 +222,10 @@ func (s *ProductDashboardUserSettingsService) ValidateProductAccess(userID, prod
 	db := database.GetDB()
 
 	var count int64
+	// products.deleted_at IS NULL：已删产品不应再被授权访问（Table() 不套打软删条件）。
 	err := db.Table("products").
 		Joins("LEFT JOIN product_members ON products.id = product_members.product_id").
-		Where("products.id = ? AND (products.owner_id = ? OR (product_members.user_id = ? AND product_members.deleted_at IS NULL))",
+		Where("products.id = ? AND products.deleted_at IS NULL AND (products.owner_id = ? OR (product_members.user_id = ? AND product_members.deleted_at IS NULL))",
 			productID, userID, userID).
 		Count(&count).Error
 

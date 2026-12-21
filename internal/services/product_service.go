@@ -49,10 +49,15 @@ func (s *ProductService) UpdateProduct(productID uint, name, description, github
 func (s *ProductService) GetUserProducts(userID uint) ([]models.Product, error) {
 	var products []models.Product
 	// 租户隔离兜底：只有与用户同租户的产品才会被列出。
+	// 显式带上 products.deleted_at IS NULL：GORM 的软删只作用于 Find 的根模型，
+	// JOIN 进来的 product_members 与 WHERE 里的 owner_id 判断都不受软删保护。
+	// 少了这一条，用户删掉的产品仍会以「自己创建的产品」出现（仪表板会把这批
+	// 已删产品的历史事件与指标一起统计进去）。
 	err := database.DB.Preload("Owner").Preload("Members.User").Preload("Metrics").
-		Joins("LEFT JOIN product_members ON products.id = product_members.product_id").
+		Joins("LEFT JOIN product_members ON products.id = product_members.product_id AND product_members.deleted_at IS NULL").
 		Where("(product_members.user_id = ? OR products.owner_id = ?)", userID, userID).
 		Where("products.tenant_id = (SELECT tenant_id FROM users WHERE id = ?)", userID).
+		Where("products.deleted_at IS NULL").
 		Group("products.id").
 		Order("products.created_at DESC").
 		Find(&products).Error

@@ -277,3 +277,44 @@ func TestGenerateWebhookToken(t *testing.T) {
 		t.Fatal("expected unique tokens")
 	}
 }
+
+// TestProductService_GetUserProducts_ExcludesSoftDeleted
+// 软删不该被 HAVING/JOIN 掩盖：用户删掉的产品不能再出现在 GetUserProducts，
+// 否则仪表板会把已删产品的历史事件与指标一起统计进去。
+func TestProductService_GetUserProducts_ExcludesSoftDeleted(t *testing.T) {
+	db := svc2SetupDB(t)
+	svc2UseGlobalDB(t, db)
+	svc := NewProductService()
+
+	owner := svc2CreateUser(t, db, "sd1", "sd1@x.com", "sd1")
+	other := svc2CreateUser(t, db, "sd2", "sd2@x.com", "sd2")
+
+	live := &models.Product{Name: "live", OwnerID: owner.ID, WebhookToken: "tok-live"}
+	db.Create(live)
+	deletedOwned := &models.Product{Name: "deleted-owned", OwnerID: owner.ID, WebhookToken: "tok-do"}
+	db.Create(deletedOwned)
+	deletedJoined := &models.Product{Name: "deleted-joined", OwnerID: other.ID, WebhookToken: "tok-dj"}
+	db.Create(deletedJoined)
+	db.Create(&models.ProductMember{ProductID: deletedJoined.ID, UserID: owner.ID, Role: "member"})
+	// 成员关系本身被软删：不应再算作参与
+	softMemberProduct := &models.Product{Name: "soft-member", OwnerID: other.ID, WebhookToken: "tok-sm"}
+	db.Create(softMemberProduct)
+	m := &models.ProductMember{ProductID: softMemberProduct.ID, UserID: owner.ID, Role: "member"}
+	db.Create(m)
+	db.Delete(m)
+
+	db.Delete(deletedOwned)
+	db.Delete(deletedJoined)
+
+	products, err := svc.GetUserProducts(owner.ID)
+	if err != nil {
+		t.Fatalf("GetUserProducts: %v", err)
+	}
+	if len(products) != 1 || products[0].Name != "live" {
+		names := make([]string, len(products))
+		for i, p := range products {
+			names[i] = p.Name
+		}
+		t.Fatalf("expected only live product, got %v", names)
+	}
+}

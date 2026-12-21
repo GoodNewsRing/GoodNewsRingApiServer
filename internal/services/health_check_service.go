@@ -47,21 +47,21 @@ type HealthIssue struct {
 
 // 体检规则码
 const (
-	HealthNoAlerts          = "no_alerts"            // 指标没有任何提醒
-	HealthNoNotifications   = "no_notifications"     // 产品没有任何通知渠道
-	HealthUntestedChannel   = "untested_channel"     // 渠道从未测试过
-	HealthBrokenChannel     = "broken_channel"       // 渠道最近发送失败
-	HealthZeroCooldown      = "zero_cooldown"        // 提醒无静默期（高频同步下会刷屏）
-	HealthStaleMetric       = "stale_metric"         // 指标 7 天没有数据
-	HealthRepoWithoutMetric = "repo_without_metric"  // 绑了仓库但没有 GitHub 指标
+	HealthNoAlerts          = "no_alerts"           // 指标没有任何提醒
+	HealthNoNotifications   = "no_notifications"    // 产品没有任何通知渠道
+	HealthUntestedChannel   = "untested_channel"    // 渠道从未测试过
+	HealthBrokenChannel     = "broken_channel"      // 渠道最近发送失败
+	HealthZeroCooldown      = "zero_cooldown"       // 提醒无静默期（高频同步下会刷屏）
+	HealthStaleMetric       = "stale_metric"        // 指标 7 天没有数据
+	HealthRepoWithoutMetric = "repo_without_metric" // 绑了仓库但没有 GitHub 指标
 )
 
 // HealthReport 是一次体检的结果。
 type HealthReport struct {
-	Issues      []HealthIssue `json:"issues"`
-	ProductCount int          `json:"product_count"`
-	Score       int           `json:"score"` // 100 减去问题扣分，最低 0
-	CheckedAt   time.Time     `json:"checked_at"`
+	Issues       []HealthIssue `json:"issues"`
+	ProductCount int           `json:"product_count"`
+	Score        int           `json:"score"` // 100 减去问题扣分，最低 0
+	CheckedAt    time.Time     `json:"checked_at"`
 }
 
 // CheckProduct 对单个产品做体检。userID 用于通知可用性判定（与列表页同源）。
@@ -93,8 +93,8 @@ func (s *HealthCheckService) CheckProduct(productID, userID uint) (*HealthReport
 			if a.Enabled && a.CooldownMinutes == 0 && m.Type != "custom" {
 				report.Issues = append(report.Issues, HealthIssue{
 					Code: HealthZeroCooldown, Level: "warn",
-					Message:     fmt.Sprintf("「%s」的提醒「%s」没有静默期，高频同步下会反复响", m.Name, a.Name),
-					ProductID:   product.ID, ProductName: product.Name,
+					Message:   fmt.Sprintf("「%s」的提醒「%s」没有静默期，高频同步下会反复响", m.Name, a.Name),
+					ProductID: product.ID, ProductName: product.Name,
 					MetricID: m.ID, MetricName: m.Name,
 					FixPath: fmt.Sprintf("/products/%d/metrics/%d/alerts/%d/edit", product.ID, m.ID, a.ID),
 				})
@@ -108,26 +108,26 @@ func (s *HealthCheckService) CheckProduct(productID, userID uint) (*HealthReport
 			Order("created_at DESC, id DESC").First(&latest).Error; err != nil {
 			report.Issues = append(report.Issues, HealthIssue{
 				Code: HealthStaleMetric, Level: "info",
-				Message:     fmt.Sprintf("「%s」从来没有上报过数据", m.Name),
-				ProductID:   product.ID, ProductName: product.Name,
+				Message:   fmt.Sprintf("「%s」从来没有上报过数据", m.Name),
+				ProductID: product.ID, ProductName: product.Name,
 				MetricID: m.ID, MetricName: m.Name,
 				FixPath: fmt.Sprintf("/products/%d/metrics/%d", product.ID, m.ID),
 			})
 		} else if time.Since(latest.CreatedAt) > 7*24*time.Hour {
 			report.Issues = append(report.Issues, HealthIssue{
 				Code: HealthStaleMetric, Level: "info",
-				Message:     fmt.Sprintf("「%s」最近 7 天没有新数据，可能是拉取或上报断了", m.Name),
-				ProductID:   product.ID, ProductName: product.Name,
-				MetricID:    m.ID, MetricName: m.Name,
+				Message:   fmt.Sprintf("「%s」最近 7 天没有新数据，可能是拉取或上报断了", m.Name),
+				ProductID: product.ID, ProductName: product.Name,
+				MetricID: m.ID, MetricName: m.Name,
 				FixPath: fmt.Sprintf("/products/%d/metrics/%d", product.ID, m.ID),
 			})
 		}
 		if m.Enabled && alertCountByMetric[m.ID] == 0 {
 			report.Issues = append(report.Issues, HealthIssue{
 				Code: HealthNoAlerts, Level: "warn",
-				Message:     fmt.Sprintf("「%s」没有任何启用的提醒，增长时大屏不会响", m.Name),
-				ProductID:   product.ID, ProductName: product.Name,
-				MetricID:    m.ID, MetricName: m.Name,
+				Message:   fmt.Sprintf("「%s」没有任何启用的提醒，增长时大屏不会响", m.Name),
+				ProductID: product.ID, ProductName: product.Name,
+				MetricID: m.ID, MetricName: m.Name,
 				FixPath: fmt.Sprintf("/products/%d/metrics/%d/alerts/create", product.ID, m.ID),
 			})
 		}
@@ -145,8 +145,8 @@ func (s *HealthCheckService) CheckProduct(productID, userID uint) (*HealthReport
 		if !hasGitHubMetric {
 			report.Issues = append(report.Issues, HealthIssue{
 				Code: HealthRepoWithoutMetric, Level: "warn",
-				Message:     "产品绑定了 GitHub 仓库，但没有 GitHub 指标，什么都不会同步",
-				ProductID:   product.ID, ProductName: product.Name,
+				Message:   "产品绑定了 GitHub 仓库，但没有 GitHub 指标，什么都不会同步",
+				ProductID: product.ID, ProductName: product.Name,
 				FixPath: fmt.Sprintf("/products/%d/scenarios", product.ID),
 			})
 		}
@@ -160,11 +160,21 @@ func (s *HealthCheckService) CheckProduct(productID, userID uint) (*HealthReport
 	if len(notifications) == 0 {
 		report.Issues = append(report.Issues, HealthIssue{
 			Code: HealthNoNotifications, Level: "info",
-			Message:     "产品没有配置任何通知渠道，提醒只会在大屏与浏览器内响",
-			ProductID:   product.ID, ProductName: product.Name,
+			Message:   "产品没有配置任何通知渠道，提醒只会在大屏与浏览器内响",
+			ProductID: product.ID, ProductName: product.Name,
 			FixPath: fmt.Sprintf("/products/%d/notifications", product.ID),
 		})
 	} else {
+		// 用渠道名称而不是数据库自增 ID 做文案：用户在界面上看的是「运营群 WebHook」，
+		// 报一个 #46 只会让人去找编号，找不到对应项。同名渠道再附类型区分。
+		nameOf := make(map[uint]string, len(notifications))
+		for _, n := range notifications {
+			label := n.Name
+			if label == "" {
+				label = string(n.Type)
+			}
+			nameOf[n.ID] = label
+		}
 		ids := make([]uint, 0, len(notifications))
 		for _, n := range notifications {
 			ids = append(ids, n.ID)
@@ -173,18 +183,22 @@ func (s *HealthCheckService) CheckProduct(productID, userID uint) (*HealthReport
 			if stat == nil {
 				continue
 			}
+			name := nameOf[id]
+			if name == "" {
+				name = "通知渠道"
+			}
 			switch stat.Availability {
 			case models.AvailabilityBroken, models.AvailabilityDegraded:
 				report.Issues = append(report.Issues, HealthIssue{
 					Code: HealthBrokenChannel, Level: "warn",
-					Message: fmt.Sprintf("通知渠道 #%d 最近发送失败：%s", id, truncateRunes(stat.LastError, 120)),
+					Message:   fmt.Sprintf("「%s」最近发送失败：%s", name, truncateRunes(stat.LastError, 120)),
 					ProductID: product.ID, ProductName: product.Name,
 					FixPath: fmt.Sprintf("/products/%d/notifications", product.ID),
 				})
 			case models.AvailabilityUnknown:
 				report.Issues = append(report.Issues, HealthIssue{
 					Code: HealthUntestedChannel, Level: "info",
-					Message: fmt.Sprintf("通知渠道 #%d 从未测试过，不确定是否真的能收到", id),
+					Message:   fmt.Sprintf("「%s」从未测试过，不确定是否真的能收到", name),
 					ProductID: product.ID, ProductName: product.Name,
 					FixPath: fmt.Sprintf("/products/%d/notifications", product.ID),
 				})
