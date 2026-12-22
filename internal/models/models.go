@@ -38,5 +38,6 @@ func GetAllModels() []interface{} {
 		&AIMessage{},              // 对话消息
 		&AIMemory{},               // 跨会话长期记忆
 		&AIUsageLog{},             // 每次模型调用的用量（成本与配额观测）
+		&DashboardWidget{},        // 首页看板的自定义卡片（用户级布局与图表选择）
 	}
 }
