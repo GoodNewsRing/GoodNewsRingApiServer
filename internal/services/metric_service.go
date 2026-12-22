@@ -137,16 +137,22 @@ func (s *MetricService) getAlertPlansForMetric(metric *models.Metric, change, ol
 			continue
 		}
 
-		triggered, err := alertService.CheckTriggerCondition(alert.TriggerCondition, newValue, oldValue)
+		triggered, err := alertService.CheckTriggerConditionForMetric(alert.TriggerCondition, newValue, oldValue, metric.TargetValue)
 		if err != nil || !triggered {
 			outcome.NotMatched = append(outcome.NotMatched, alert.Name)
 			continue
 		}
 
 		plan := &models.AlertPlan{ID: alert.ID, Source: alert.Name}
+		// 里程碑 / 目标达成时把「跨过的那个数」注入播报变量，
+		// 用户模板里写「突破 ${milestone_value}」就能说成「突破 2,000」而不是「+1」。
+		vars := variables
+		if ms := alertService.TriggeredMilestone(alert.TriggerCondition, newValue, oldValue, metric.TargetValue); ms > 0 {
+			vars.MilestoneValue = ms
+		}
 		speechText := ""
 		if alert.SpeechText != "" {
-			speechText = alertService.ReplaceVariables(alert.SpeechText, variables)
+			speechText = alertService.ReplaceVariables(alert.SpeechText, vars)
 		}
 		actionCtx := ctx
 		actionCtx.SpeechText = speechText

@@ -36,17 +36,18 @@ func NewDigestService() *DigestService {
 
 // DigestResult 是一次摘要生成的结果，供接口与任务日志展示。
 type DigestResult struct {
-	ProductID     uint     `json:"product_id"`
-	ProductName   string   `json:"product_name"`
-	Title         string   `json:"title"`
-	Content       string   `json:"content"`
-	GrownMetrics  int      `json:"grown_metrics"`
-	DroppedMetrics int     `json:"dropped_metrics"`
-	TriggeredEvents int    `json:"triggered_events"`
-	SuppressedEvents int   `json:"suppressed_events"`
-	BrokenChannels int     `json:"broken_channels"`
-	Delivered      bool     `json:"delivered"`
-	DeliveryError  string   `json:"delivery_error,omitempty"`
+	ProductID         uint   `json:"product_id"`
+	ProductName       string `json:"product_name"`
+	Title             string `json:"title"`
+	Content           string `json:"content"`
+	GrownMetrics      int    `json:"grown_metrics"`
+	DroppedMetrics    int    `json:"dropped_metrics"`
+	TriggeredEvents   int    `json:"triggered_events"`
+	SuppressedEvents  int    `json:"suppressed_events"`
+	BrokenChannels    int    `json:"broken_channels"`
+	MilestonesCrossed int    `json:"milestones_crossed"` // 昨天跨过的里程碑总数
+	Delivered         bool   `json:"delivered"`
+	DeliveryError     string `json:"delivery_error,omitempty"`
 }
 
 // metricDigestLine 是摘要里的一行指标变化。
@@ -56,6 +57,9 @@ type metricDigestLine struct {
 	New    float64
 	Unit   string
 	Change float64
+	// Milestones 是昨天跨过的里程碑档位（整百/整千）。为空表示没跨过。
+	// 与提醒同源用 models.MilestoneValue 计算，保证摘要与播报口径一致。
+	Milestones []float64
 }
 
 // BuildDigest 生成某产品的「昨日摘要」文本。
@@ -87,6 +91,12 @@ func (s *DigestService) BuildDigest(productID uint, now time.Time) (*DigestResul
 			continue
 		}
 		line := metricDigestLine{Name: m.Name, Old: before, New: last, Unit: m.Unit, Change: last - before}
+		// 昨天跨过的整百/整千档位。一次跨多档时只保留最高的那一个（与播报一致），
+		// 让摘要里出现「突破 2,000」这种有分量的里程碑，而不是又一串 +N。
+		if ms, crossed := crossedMilestones(before, last); crossed {
+			line.Milestones = append(line.Milestones, ms)
+			res.MilestonesCrossed++
+		}
 		if line.Change > 0 {
 			res.GrownMetrics++
 		} else if line.Change < 0 {
@@ -164,6 +174,11 @@ func (s *DigestService) renderDigestBody(productName string, lines []metricDiges
 			b.WriteString(fmt.Sprintf("· %s %s %s%s（%s → %s%s）\n",
 				l.Name, arrow, formatDigestNumber(absFloat(l.Change)), l.Unit,
 				formatDigestNumber(l.Old), formatDigestNumber(l.New), l.Unit))
+			// 跨过里程碑的行再补一句「🎉 突破 N」：把有分量的增长高亮，
+			// 不让它淹没在「+N」里。
+			for _, ms := range l.Milestones {
+				b.WriteString(fmt.Sprintf("  🎉 突破 %s%s 里程碑！\n", models.FormatMilestoneNumber(ms), l.Unit))
+			}
 		}
 	}
 	b.WriteString(fmt.Sprintf("\n昨日触发了 %d 次提醒", res.TriggeredEvents))
@@ -175,6 +190,12 @@ func (s *DigestService) renderDigestBody(productName string, lines []metricDiges
 		b.WriteString(fmt.Sprintf("⚠️ 有 %d 个通知渠道最近发送失败，可能收不到提醒。\n", res.BrokenChannels))
 	}
 	return b.String()
+}
+
+// crossedMilestones 返回 (before, after) 之间跨过的最高里程碑档位（整百）。
+// 复用 models.MilestoneValue，保证摘要与提醒播报的「跨过哪个档位」口径一致。
+func crossedMilestones(before, after float64) (float64, bool) {
+	return models.MilestoneValue(before, after, 0)
 }
 
 // formatDigestNumber 大数字用千分位，小数保留两位；摘要里最忌讳一串裸浮点数。

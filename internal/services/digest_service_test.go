@@ -99,3 +99,47 @@ func TestDigestNumbersHaveThousandsSeparator(t *testing.T) {
 		t.Fatalf("zero = %q", got)
 	}
 }
+
+// 昨天跨过整百/整千档位时，摘要里要单独高亮「🎉 突破 N」，
+// 且与提醒播报用同一个 MilestoneValue 口径。
+func TestBuildDigestHighlightsMilestone(t *testing.T) {
+	db := newServices1DB(t)
+	owner := seedScenarioOwner(t, db, "digest-milestone")
+	product := models.Product{Name: "里程碑产品", OwnerID: owner.ID}
+	svc1MustCreate(t, db, &product)
+	stars := models.Metric{ProductID: product.ID, Name: "Stars", Type: "github_star", Unit: "个", Enabled: true}
+	svc1MustCreate(t, db, &stars)
+
+	now := time.Date(2026, 12, 19, 9, 0, 0, 0, time.Local)
+	yesterday := now.AddDate(0, 0, -1)
+	dayStart := time.Date(yesterday.Year(), yesterday.Month(), yesterday.Day(), 0, 0, 0, 0, time.Local)
+	svc1MustCreate(t, db, &models.MetricReport{MetricID: stars.ID, ProductID: product.ID, UserID: owner.ID,
+		Value: 1990, CreatedAt: dayStart.AddDate(0, 0, -1)})
+	svc1MustCreate(t, db, &models.MetricReport{MetricID: stars.ID, ProductID: product.ID, UserID: owner.ID,
+		Value: 2010, CreatedAt: dayStart.Add(10 * time.Hour)})
+
+	res, err := NewDigestService().BuildDigest(product.ID, now)
+	if err != nil {
+		t.Fatalf("build digest: %v", err)
+	}
+	if res.MilestonesCrossed != 1 {
+		t.Fatalf("milestones_crossed = %d, want 1", res.MilestonesCrossed)
+	}
+	if !strings.Contains(res.Content, "🎉") || !strings.Contains(res.Content, "2,000") {
+		t.Fatalf("digest should highlight crossing 2,000, got:\n%s", res.Content)
+	}
+
+	// 不跨档位时不高亮：用一个独立产品，昨天从 2010 涨到 2050（无新档位）。
+	product2 := models.Product{Name: "无里程碑", OwnerID: owner.ID, WebhookToken: "tok-digest-2"}
+	svc1MustCreate(t, db, &product2)
+	m2 := models.Metric{ProductID: product2.ID, Name: "Views", Type: "custom", Unit: "次", Enabled: true}
+	svc1MustCreate(t, db, &m2)
+	svc1MustCreate(t, db, &models.MetricReport{MetricID: m2.ID, ProductID: product2.ID, UserID: owner.ID,
+		Value: 2010, CreatedAt: dayStart.AddDate(0, 0, -1)})
+	svc1MustCreate(t, db, &models.MetricReport{MetricID: m2.ID, ProductID: product2.ID, UserID: owner.ID,
+		Value: 2050, CreatedAt: dayStart.Add(10 * time.Hour)})
+	res2, _ := NewDigestService().BuildDigest(product2.ID, now)
+	if res2.MilestonesCrossed != 0 || strings.Contains(res2.Content, "🎉") {
+		t.Fatalf("crossing no milestone must not highlight, got:\n%s", res2.Content)
+	}
+}

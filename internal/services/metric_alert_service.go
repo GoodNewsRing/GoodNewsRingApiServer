@@ -145,6 +145,10 @@ func (s *MetricAlertService) ReplaceVariables(template string, variables models.
 		"unit":           variables.Unit,
 		"timestamp":      variables.Timestamp,
 	}
+	// 里程碑/目标达成时才会被填值；为 0 时不注入，避免模板里出现「突破 0」。
+	if variables.MilestoneValue > 0 {
+		varMap["milestone_value"] = models.FormatMilestoneNumber(variables.MilestoneValue)
+	}
 
 	// 使用正则表达式替换变量
 	re := regexp.MustCompile(`\$\{(\w+)\}`)
@@ -182,6 +186,55 @@ func (s *MetricAlertService) CheckTriggerCondition(conditionJSON string, current
 
 	triggered, _ := condition.Evaluate(previousValue, currentValue)
 	return triggered, nil
+}
+
+// CheckTriggerConditionForMetric 求值时多带一个「指标目标值」，
+// 供 target 条件使用：target 条件自身不存阈值，阈值来自 Metric.TargetValue，
+// 用户在指标页改了目标，提醒不用跟着改。其余类型行为与 CheckTriggerCondition 一致。
+func (s *MetricAlertService) CheckTriggerConditionForMetric(conditionJSON string, currentValue, previousValue, targetValue float64) (bool, error) {
+	if conditionJSON == "" {
+		return currentValue > previousValue, nil
+	}
+	var condition models.TriggerCondition
+	if err := json.Unmarshal([]byte(conditionJSON), &condition); err != nil {
+		return false, err
+	}
+	if !models.IsTriggerConditionTypeValid(condition.Type) {
+		return false, errors.New("unknown trigger condition type")
+	}
+	if condition.Type == models.TriggerConditionTypeTarget {
+		// 指标没设目标时 target 条件必然无法命中，直接返回 false（不当成 any）。
+		if targetValue <= 0 {
+			return false, nil
+		}
+		condition.Threshold = targetValue
+	}
+	triggered, _ := condition.Evaluate(previousValue, currentValue)
+	return triggered, nil
+}
+
+// TriggeredMilestone 返回本次跨过的里程碑数值（milestone / target 条件用）。
+// 不是这两类、或本次没跨过时返回 0。
+func (s *MetricAlertService) TriggeredMilestone(conditionJSON string, currentValue, previousValue, targetValue float64) float64 {
+	if conditionJSON == "" {
+		return 0
+	}
+	var condition models.TriggerCondition
+	if err := json.Unmarshal([]byte(conditionJSON), &condition); err != nil {
+		return 0
+	}
+	switch condition.Type {
+	case models.TriggerConditionTypeMilestone:
+		v, ok := models.MilestoneValue(previousValue, currentValue, condition.Milestone)
+		if ok {
+			return v
+		}
+	case models.TriggerConditionTypeTarget:
+		if targetValue > 0 && currentValue >= targetValue && previousValue < targetValue {
+			return targetValue
+		}
+	}
+	return 0
 }
 
 // MarkTriggered 把「本次确实产出了动作」的提醒记为已触发，用于静默期计算。
@@ -224,6 +277,18 @@ func (s *MetricAlertService) validateTriggerCondition(conditionJSON string) erro
 		if condition.Compare != models.TriggerCompareLT && condition.Compare != models.TriggerCompareGT {
 			return errors.New("compare condition requires compare=lt|gt")
 		}
+		return nil
+	}
+
+	// 里程碑：Milestone 可留空（默认整百），但给了就不能是负数。
+	if condition.Type == models.TriggerConditionTypeMilestone {
+		if condition.Milestone < 0 {
+			return errors.New("milestone step must be non-negative")
+		}
+		return nil
+	}
+	// 目标达成：阈值来自指标自身的 TargetValue，条件里不需要也不应存阈值。
+	if condition.Type == models.TriggerConditionTypeTarget {
 		return nil
 	}
 

@@ -941,3 +941,47 @@ func TestMetricService_GetUserMonthlyGrowth_NoReports(t *testing.T) {
 		t.Errorf("expected 0 growth, got %v", growth)
 	}
 }
+
+// 里程碑提醒端到端：1999→2000 时播报文本里的 ${milestone_value} 被替换成「2,000」，
+// 且不相关的变化（同档位内）不会产生产出。
+func TestMetricService_MilestoneAlertInjectsSpeechVariable(t *testing.T) {
+	db := newServices1DB(t)
+	svc := NewMetricService()
+
+	metric := models.Metric{ProductID: 1, Name: "Stars", Type: "github_star", Unit: "个"}
+	svc1MustCreate(t, db, &metric)
+
+	alert := models.MetricAlert{
+		MetricID:         metric.ID,
+		Name:             "里程碑",
+		AlertType:        "speech",
+		SpeechText:       "${metric_name} 突破 ${milestone_value}!",
+		VoiceType:        "voice",
+		TriggerCondition: `{"type":"milestone"}`,
+	}
+	svc1MustCreate(t, db, &alert)
+	if err := db.Model(&alert).Update("enabled", true).Error; err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+
+	res := svc.getAlertPlansForMetric(&metric, 1, 1999, 2000)
+	if res.Outcome.Status != models.TriggerStatusFired {
+		t.Fatalf("status = %q, want fired", res.Outcome.Status)
+	}
+	if len(res.Plans) != 1 || len(res.Plans[0].Actions) == 0 {
+		t.Fatalf("expected a speech plan, got %+v", res.Plans)
+	}
+	text := res.Plans[0].Actions[0].Text
+	if !strings.Contains(text, "2,000") {
+		t.Fatalf("speech should carry formatted milestone value, got %q", text)
+	}
+	if strings.Contains(text, "${milestone_value}") {
+		t.Fatalf("milestone placeholder not replaced: %q", text)
+	}
+
+	// 同档位内的变化（2000→2050）不跨新档位 -> 保持安静。
+	res = svc.getAlertPlansForMetric(&metric, 50, 2000, 2050)
+	if res.Outcome.Status == models.TriggerStatusFired {
+		t.Fatalf("moving within a hundred must not fire, got %+v", res.Outcome)
+	}
+}

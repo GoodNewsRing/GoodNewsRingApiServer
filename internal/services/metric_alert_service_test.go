@@ -398,3 +398,50 @@ func TestMetricAlertService_ValidateTriggerCondition(t *testing.T) {
 		})
 	}
 }
+
+// 里程碑 / 目标达成：求值时注入指标目标值，并返回跨过的那个数。
+func TestMetricAlertService_MilestoneAndTarget(t *testing.T) {
+	svc := NewMetricAlertService()
+
+	// milestone：1999→2000 命中并返回 2000；1000→1500 不命中。
+	if got, err := svc.CheckTriggerConditionForMetric(`{"type":"milestone"}`, 2000, 1999, 0); err != nil || !got {
+		t.Fatalf("crossing milestone should fire, err=%v got=%v", err, got)
+	}
+	if ms := svc.TriggeredMilestone(`{"type":"milestone"}`, 2000, 1999, 0); ms != 2000 {
+		t.Fatalf("milestone value want 2000, got %v", ms)
+	}
+	if got, err := svc.CheckTriggerConditionForMetric(`{"type":"milestone"}`, 1550, 1500, 0); err != nil || got {
+		t.Fatalf("moving within a hundred should not fire, err=%v got=%v", err, got)
+	}
+
+	// target：目标由 metric.TargetValue 注入，条件里不存阈值。
+	if got, err := svc.CheckTriggerConditionForMetric(`{"type":"target"}`, 2100, 1500, 2000); err != nil || !got {
+		t.Fatalf("crossing target should fire, err=%v got=%v", err, got)
+	}
+	if got, _ := svc.CheckTriggerConditionForMetric(`{"type":"target"}`, 2100, 2000, 2000); got {
+		t.Fatal("staying above target should not fire")
+	}
+	// 没设目标时 target 必然不命中，不能退化成 any。
+	if got, _ := svc.CheckTriggerConditionForMetric(`{"type":"target"}`, 2100, 1500, 0); got {
+		t.Fatal("target condition without target value must not fire")
+	}
+	if ms := svc.TriggeredMilestone(`{"type":"target"}`, 2100, 1500, 2000); ms != 2000 {
+		t.Fatalf("target milestone value want 2000, got %v", ms)
+	}
+}
+
+func TestMetricAlertService_ValidateMilestoneTarget(t *testing.T) {
+	svc := NewMetricAlertService()
+	for _, ok := range []string{
+		`{"type":"milestone"}`,
+		`{"type":"milestone","milestone":10000}`,
+		`{"type":"target"}`,
+	} {
+		if err := svc.validateTriggerCondition(ok); err != nil {
+			t.Errorf("%s should be valid: %v", ok, err)
+		}
+	}
+	if err := svc.validateTriggerCondition(`{"type":"milestone","milestone":-1}`); err == nil {
+		t.Error("negative milestone step should be rejected")
+	}
+}

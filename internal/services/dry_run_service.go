@@ -201,7 +201,7 @@ func (s *DryRunService) evaluateAlerts(metric *models.Metric, change, oldValue, 
 			result.Alerts = append(result.Alerts, item)
 			continue
 		}
-		triggered, err := s.alertService.CheckTriggerCondition(alert.TriggerCondition, newValue, oldValue)
+		triggered, err := s.alertService.CheckTriggerConditionForMetric(alert.TriggerCondition, newValue, oldValue, metric.TargetValue)
 		if err != nil {
 			item.Reason = "config_error"
 			result.Alerts = append(result.Alerts, item)
@@ -212,9 +212,14 @@ func (s *DryRunService) evaluateAlerts(metric *models.Metric, change, oldValue, 
 			result.Alerts = append(result.Alerts, item)
 			continue
 		}
+		// 里程碑/目标达成时把「跨过的那个数」注入播报变量，与正式链路一致。
+		vars := variables
+		if ms := s.alertService.TriggeredMilestone(alert.TriggerCondition, newValue, oldValue, metric.TargetValue); ms > 0 {
+			vars.MilestoneValue = ms
+		}
 		speechText := ""
 		if alert.SpeechText != "" {
-			speechText = s.alertService.ReplaceVariables(alert.SpeechText, variables)
+			speechText = s.alertService.ReplaceVariables(alert.SpeechText, vars)
 		}
 		localCtx := actionCtx
 		localCtx.SpeechText = speechText

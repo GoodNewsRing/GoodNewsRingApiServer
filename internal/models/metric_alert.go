@@ -2,6 +2,8 @@ package models
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -50,11 +52,59 @@ type MetricAlert struct {
 // 由 EvaluateTriggerChange 使用；但当前没有任何调用方填充带时间戳的历史，
 // 因此该字段仍只被存储、未参与求值。
 type TriggerCondition struct {
-	Type        string  `json:"type"`        // any, absolute, relative, decrease, compare
+	// Type：any / absolute / relative / decrease / compare / milestone / target
+	Type        string  `json:"type"`
 	Threshold   float64 `json:"threshold"`   // 阈值
 	Compare     string  `json:"compare"`     // compare 类型时的比较方向：lt / gt
+	Milestone   float64 `json:"milestone"`   // milestone 类型的档位（如 100/1000/10000；0 视为任意整百）
 	TimeWindow  int     `json:"time_window"` // 时间窗口（分钟，暂未参与求值）
 	Description string  `json:"description"` // 条件描述
+}
+
+// MilestoneValue 返回本次新值跨过的、最接近新值的那个里程碑档位。
+// 没有跨过任何档位时第二个返回值为 false。
+//
+// 档位口径：
+//   - Step > 0（如 1000）：每跨过 Step 的整数倍算一个里程碑（1000、2000、3000…）
+//   - Step == 0：默认任意「整百」档位（100、200、…、1000、1100…）
+//
+// 取「最接近新值」而不是全部：一次上报跨过多个档位（如 950 → 2100 跨了 1000、2000）
+// 时只播报最高那一个，避免一次爆三个喜报。用户关心「突破了 2000」而不是「突破了 1000、2000」。
+func MilestoneValue(oldValue, newValue, step float64) (float64, bool) {
+	if newValue <= oldValue {
+		return 0, false
+	}
+	if step <= 0 {
+		step = 100
+	}
+	// 新值所在档位（向下取整到 step 的整数倍）
+	high := math.Floor(newValue/step) * step
+	// 如果新值正好落在档位上（如 2000 / 1000 = 2.0），high 就是它；
+	// 否则向下取整得到的是它已跨过的那一档。只有当那一档 > 旧值时才算是「本次跨过」。
+	if high > oldValue && high > 0 {
+		return high, true
+	}
+	return 0, false
+}
+
+// formatMilestoneNumber 里程碑数字带千分位：播报里「突破 2,000」比「突破 2000」更醒目，
+// 也避免大数字（100000）读的时候数不过来。整数去掉小数尾巴。
+func FormatMilestoneNumber(v float64) string {
+	whole := fmt.Sprintf("%.0f", v)
+	neg := strings.HasPrefix(whole, "-")
+	whole = strings.TrimPrefix(whole, "-")
+	var out []byte
+	for i, c := range whole {
+		if i > 0 && (len(whole)-i)%3 == 0 {
+			out = append(out, ',')
+		}
+		out = append(out, byte(c))
+	}
+	s := string(out)
+	if neg {
+		s = "-" + s
+	}
+	return s
 }
 
 // AlertVariables 提醒变量结构
@@ -67,6 +117,10 @@ type AlertVariables struct {
 	RepoName      string  `json:"repo_name,omitempty"`
 	Unit          string  `json:"unit"`
 	Timestamp     string  `json:"timestamp"`
+	// MilestoneValue 是本次跨过的里程碑档位（无则空串）。播报文案里
+	// 「突破 ${milestone_value}」要显示 2000 而不是 2,000 的裸数字，这里存原始数值，
+	// 渲染时由前端/后端统一格式化。
+	MilestoneValue float64 `json:"milestone_value,omitempty"`
 }
 
 // BuiltinAudio 内置音频结构
@@ -361,6 +415,12 @@ const (
 	TriggerConditionTypeRelative = "relative"
 	TriggerConditionTypeDecrease = "decrease"
 	TriggerConditionTypeCompare  = "compare"
+	// TriggerConditionTypeMilestone：跨过整千/整百/任意档位时触发（如 1999→2000）。
+	// 与 compare(gt) 的区别：compare 是固定单阈值的边沿触发，配一次只能管一个数；
+	// milestone 是「任意档位都算」，配一次就能长期覆盖 1000、2000、3000…
+	TriggerConditionTypeMilestone = "milestone"
+	// TriggerConditionTypeTarget：跨过指标自己设置的目标值时触发（复用 Metric.TargetValue）。
+	TriggerConditionTypeTarget = "target"
 
 	TriggerCompareLT = "lt"
 	TriggerCompareGT = "gt"
@@ -444,6 +504,25 @@ func (c TriggerCondition) Evaluate(oldValue, newValue float64) (bool, string) {
 		default:
 			return false, "compare 条件缺少比较方向"
 		}
+	case TriggerConditionTypeMilestone:
+		// 跨过任意档位（默认整百，可用 Milestone 指定步长如 10000）。
+		// 边沿触发由 MilestoneValue 保证：只有本次新值跨过的档位才命中，
+		// 之后维持在档位之上不会重复响。
+		unit := c.Milestone
+		if unit <= 0 {
+			unit = 100
+		}
+		if v, ok := MilestoneValue(oldValue, newValue, unit); ok {
+			return true, fmt.Sprintf("跨过里程碑 %s", FormatMilestoneNumber(v))
+		}
+		return false, "本次未跨过任何里程碑"
+	case TriggerConditionTypeTarget:
+		// 跨过指标目标值（TargetValue）。目标有效性由调用方在组装条件时填入
+		// Threshold；这里按「新值 >= 目标 且 旧值 < 目标」判定一次。
+		if c.Threshold > 0 && newValue >= c.Threshold && oldValue < c.Threshold {
+			return true, fmt.Sprintf("达成目标 %s", FormatMilestoneNumber(c.Threshold))
+		}
+		return false, "本次未达成目标"
 	default:
 		return false, "未知触发条件类型"
 	}
@@ -454,7 +533,8 @@ func IsTriggerConditionTypeValid(t string) bool {
 	switch t {
 	case "", TriggerConditionTypeAny, TriggerConditionTypeAbsolute,
 		TriggerConditionTypeRelative, TriggerConditionTypeDecrease,
-		TriggerConditionTypeCompare:
+		TriggerConditionTypeCompare, TriggerConditionTypeMilestone,
+		TriggerConditionTypeTarget:
 		return true
 	}
 	return false
