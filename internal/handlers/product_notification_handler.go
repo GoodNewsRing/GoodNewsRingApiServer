@@ -401,6 +401,8 @@ func (h *ProductNotificationHandler) TestTemplate(c *gin.Context) {
 		OldValue        float64 `json:"old_value"`
 		NewValue        float64 `json:"new_value"`
 		Unit            string  `json:"unit"`
+		// ProductID 用于预览时带上真实的大屏/产品链接；缺省则用示例链接。
+		ProductID uint `json:"product_id"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -442,6 +444,18 @@ func (h *ProductNotificationHandler) TestTemplate(c *gin.Context) {
 
 	// 创建模板变量
 	vars := h.templateRenderer.CreateVariables(productName, metricName, oldValue, newValue, req.Unit)
+	// 链接变量：有产品 ID 时用真实地址，否则用示例链接，让用户一眼看到
+	// ${dashboard_url} 在通知里长什么样。
+	if req.ProductID != 0 {
+		vars.DashboardURL = services.DashboardURLForProduct(req.ProductID)
+		vars.ProductURL = services.ProductURLForProduct(req.ProductID)
+	}
+	if vars.DashboardURL == "" {
+		vars.DashboardURL = "https://your-site.example/products/1/dashboard"
+	}
+	if vars.ProductURL == "" {
+		vars.ProductURL = "https://your-site.example/products/1"
+	}
 
 	// 渲染标题
 	titleTemplate := req.TitleTemplate
@@ -477,6 +491,8 @@ func (h *ProductNotificationHandler) TestTemplate(c *gin.Context) {
 			"change_percent": vars.ChangePercent,
 			"unit":           vars.Unit,
 			"timestamp":      vars.Timestamp,
+			"dashboard_url":  vars.DashboardURL,
+			"product_url":    vars.ProductURL,
 		},
 	})
 }

@@ -137,6 +137,8 @@ func (w *RetryWorker) processRetry(record *models.NotificationRecord) {
 	if attempt >= maxRetries {
 		log.Printf("通知已达最大重试次数 (记录ID: %d, 重试次数: %d)", record.ID, record.RetryCount)
 		w.recordService.MarkAsFailed(record.ID, "已达最大重试次数")
+		// 渠道彻底发不出去时，必须让用户知道——否则监控系统自己坏了也静默。
+		w.notifyChannelFailure(record.ID)
 		return
 	}
 
@@ -162,12 +164,14 @@ func (w *RetryWorker) processRetry(record *models.NotificationRecord) {
 		if !IsRetryableError(err) {
 			// 不可重试的错误，直接标记为失败
 			w.recordService.MarkAsFailed(record.ID, err.Error())
+			w.notifyChannelFailure(record.ID)
 			return
 		}
 
 		// 检查是否还有重试机会
 		if attempt >= maxRetries {
 			w.recordService.MarkAsFailed(record.ID, err.Error())
+			w.notifyChannelFailure(record.ID)
 			return
 		}
 
@@ -191,6 +195,15 @@ func (w *RetryWorker) processRetry(record *models.NotificationRecord) {
 		// 发送成功
 		log.Printf("重试发送成功 (记录ID: %d, 重试次数: %d)", record.ID, record.RetryCount+1)
 		w.recordService.MarkAsSuccess(record.ID, "重试成功")
+	}
+}
+
+// notifyChannelFailure 把「渠道永久失败」写成站内系统消息。
+// 失败只记日志，不能让告警逻辑反过来打断重试 worker 的收尾。
+func (w *RetryWorker) notifyChannelFailure(recordID uint) {
+	alert := NewChannelAlertServiceWithDB(w.db)
+	if _, err := alert.NotifyChannelFailure(recordID); err != nil {
+		log.Printf("渠道失败告警写入失败 (记录ID: %d): %v", recordID, err)
 	}
 }
 

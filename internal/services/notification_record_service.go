@@ -1,6 +1,8 @@
 package services
 
 import (
+	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
@@ -243,13 +245,16 @@ func (s *NotificationRecordService) MarkAsRetrying(recordID uint, nextRetryAt ti
 		}).Error
 }
 
-// MarkAsSuccess 标记为成功
+// MarkAsSuccess 标记为成功。
+// 必须同时清空 error_message：重试或手动重发成功时，上一次尝试留下的错误
+// 会残留在「成功」记录上，记录详情页会显示「成功」却带着「状态码: 401」。
 func (s *NotificationRecordService) MarkAsSuccess(recordID uint, responsePayload string) error {
 	return s.db.Model(&models.NotificationRecord{}).
 		Where("id = ?", recordID).
 		Updates(map[string]interface{}{
 			"status":           models.NotificationStatusSuccess,
 			"response_payload": responsePayload,
+			"error_message":    "",
 			"next_retry_at":    nil,
 		}).Error
 }
@@ -311,6 +316,82 @@ func (s *NotificationRecordService) CleanupOldRecords(retentionDays int) (int64,
 	cutoffTime := time.Now().AddDate(0, 0, -retentionDays)
 	result := s.db.Where("created_at < ?", cutoffTime).Delete(&models.NotificationRecord{})
 	return result.RowsAffected, result.Error
+}
+
+// RetryRecordNow 让用户对一条失败通知「手动重发一次」。
+//
+// 为什么需要它：失败记录在重试耗尽后就永久停在 failed，用户修好渠道
+// （比如换了 webhook key）之后，原本那一条已经丢了——只能在通知页看
+// 一条「失败」，却没有办法把它补发出去。自动重试是为了「等外部恢复」，
+// 手动重发是为了「我已经修好了，现在再发一次」。
+//
+// 契约：
+//   - 只允许重发 failed / retrying 记录；pending/processing 可能正在发送，
+//     重复点击会重复送达；success 不需要重发。
+//   - 用 RequestPayload 里已渲染好的标题/正文重发，而不是重新求值：
+//     用户要补的是「那一条」，不是「现在的数值」。
+//   - 重发前把记录置回 processing 并清空 next_retry_at，避免与 worker 抢；
+//     失败则标 failed 并把错误写回记录。
+func (s *NotificationRecordService) RetryRecordNow(recordID uint) (*models.NotificationRecord, error) {
+	record, err := s.GetRecordByID(recordID)
+	if err != nil {
+		return nil, err
+	}
+
+	switch record.Status {
+	case models.NotificationStatusFailed, models.NotificationStatusRetrying:
+		// 可重发
+	case models.NotificationStatusPending, models.NotificationStatusProcessing:
+		return nil, NewNonRetryableError("IN_FLIGHT", "这条通知正在发送中，请稍后再试", nil)
+		// 用非重试错误类型复用错误结构，避免新增依赖；文案面向用户。
+	case models.NotificationStatusSuccess:
+		return nil, NewNonRetryableError("ALREADY_SENT", "这条通知已经发送成功，不需要重发", nil)
+	default:
+		return nil, NewNonRetryableError("INVALID_STATUS", "该状态不支持重发", nil)
+	}
+
+	var notification models.ProductNotification
+	if err := s.db.First(&notification, record.NotificationConfigID).Error; err != nil {
+		return nil, fmt.Errorf("通知配置不存在: %w", err)
+	}
+
+	var payload struct {
+		Title   string `json:"title"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(record.RequestPayload), &payload); err != nil {
+		return nil, NewNonRetryableError("BAD_PAYLOAD", "记录里没有可重发的标题/正文", err)
+	}
+	if payload.Title == "" && payload.Content == "" {
+		return nil, NewNonRetryableError("BAD_PAYLOAD", "记录里没有可重发的标题/正文", nil)
+	}
+
+	// 置为 processing 并清空下次重试：若另有 worker 正在处理它，这次 CAS 不生效，
+	// 以 update 的结果判断是否抢到。
+	res := s.db.Model(&models.NotificationRecord{}).
+		Where("id = ? AND status IN ?", recordID,
+			[]string{models.NotificationStatusFailed, models.NotificationStatusRetrying}).
+		Updates(map[string]interface{}{
+			"status":        models.NotificationStatusProcessing,
+			"next_retry_at": nil,
+		})
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return nil, NewNonRetryableError("IN_FLIGHT", "这条通知正在发送中，请稍后再试", nil)
+	}
+
+	sendErr := NewNotificationService().SendNotification(&notification, payload.Title, payload.Content)
+	if sendErr != nil {
+		s.MarkAsFailed(recordID, sendErr.Error())
+		// 重发失败不写告警消息：用户此刻就在页面上，已经看到错误了。
+		// 告警消息是为「用户不在场」时准备的。
+	} else {
+		s.MarkAsSuccess(recordID, "手动重发成功")
+	}
+
+	return s.GetRecordByID(recordID)
 }
 
 // GetAvailability 返回某条通知配置的可用性摘要（供列表页一次展示）。

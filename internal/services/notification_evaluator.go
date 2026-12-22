@@ -3,6 +3,7 @@ package services
 import (
 	"encoding/json"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -148,6 +149,12 @@ func (e *NotificationEvaluator) evaluateAndSendSingle(
 		} else {
 			// 不可重试的错误，直接标记为失败
 			e.recordService.MarkAsFailed(record.ID, err.Error())
+			// 首次发送就遇到不可重试错误（如 webhook 配错、机器人被删），
+			// 不会进重试队列，必须在这里把「渠道已坏」告警出来。
+			// 冷却窗口保证后续同类失败不会刷屏。
+			if _, alertErr := NewChannelAlertServiceWithDB(e.db).NotifyChannelFailure(record.ID); alertErr != nil {
+				log.Printf("渠道失败告警写入失败 (记录ID: %d): %v", record.ID, alertErr)
+			}
 		}
 		log.Printf("发送通知失败 (配置ID: %d): %v", notification.ID, err)
 	} else {
@@ -213,6 +220,9 @@ func (e *NotificationEvaluator) renderNotificationContent(
 		newValue,
 		metric.Unit,
 	)
+	// 通知要能把人带到现场：带上产品大屏（公开）与产品页（登录）链接。
+	vars.DashboardURL = DashboardURLForProduct(product.ID)
+	vars.ProductURL = ProductURLForProduct(product.ID)
 
 	// 渲染标题
 	titleTemplate := notification.TitleTemplate
@@ -228,7 +238,48 @@ func (e *NotificationEvaluator) renderNotificationContent(
 	}
 	content, _ := e.templateRenderer.RenderTemplate(contentTemplate, vars)
 
+	// 未配置前端地址时链接为空，默认模板里的「**大屏**: ${dashboard_url}」会
+	// 变成「**大屏**: 」这种残句。这里只清掉「值为空的变量所在那一行」，
+	// 用户自定义模板里的其它内容原样保留。
+	if vars.DashboardURL == "" || vars.ProductURL == "" {
+		content = dropEmptyLinkLines(content)
+	}
+
 	return title, content
+}
+
+// dropEmptyLinkLines 清掉独占一行、且冒号后为空的「大屏:」「产品链接:」行。
+// 只在对应变量为空时被调用；用「行首到冒号之间只出现链接类标题」的白名单，
+// 避免误伤用户模板里有意留空的其它行。
+func dropEmptyLinkLines(content string) string {
+	lines := strings.Split(content, "\n")
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if isEmptyLinkLine(trimmed) {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.TrimRight(strings.Join(kept, "\n"), "\n")
+}
+
+func isEmptyLinkLine(trimmed string) bool {
+	idx := strings.LastIndex(trimmed, ":")
+	if idx < 0 {
+		return false
+	}
+	value := strings.TrimSpace(trimmed[idx+1:])
+	if value != "" && value != "-" {
+		return false
+	}
+	label := strings.ToLower(strings.Trim(trimmed[:idx], "* "))
+	for _, ok := range []string{"大屏", "产品链接", "链接", "dashboard", "link", "url"} {
+		if strings.Contains(label, ok) {
+			return true
+		}
+	}
+	return false
 }
 
 // isRetryableError 保留给测试与内部调用，判断规则统一走 IsRetryableError。

@@ -81,18 +81,18 @@ func IsRetryableError(err error) bool {
 
 	// 4xx（429 除外）是调用方配置问题，重试不会变好；5xx 与 429 可重试。
 	// 用状态码判断而不是文案匹配，避免 "invalid" 之类的关键词被网络错误误命中。
-	if idx := strings.Index(errStr, "状态码:"); idx >= 0 {
-		code := strings.TrimSpace(errStr[idx+len("状态码:"):])
-		code = strings.TrimSpace(strings.SplitN(code, ",", 2)[0])
-		if status, convErr := strconv.Atoi(code); convErr == nil {
-			if status == http.StatusTooManyRequests {
-				return true
-			}
-			if status >= 400 && status < 500 {
-				return false
-			}
-			return status >= 500
+	//
+	// 两套渠道写的文案不同：HTTP 渠道是「状态码: 400」，WebHook 是「状态码 400」。
+	// 此前只匹配带冒号的写法，WebHook 的 401/403/404 会被当成可重试错误一路重试，
+	// 既拖长失败确认时间，也让「坏配置」迟迟不进终态、告警发不出来。
+	if code, ok := extractStatusCode(errStr); ok {
+		if code == http.StatusTooManyRequests {
+			return true
 		}
+		if code >= 400 && code < 500 {
+			return false
+		}
+		return code >= 500
 	}
 
 	// 不可重试的错误模式（配置/解析类问题，重试没有意义）：
@@ -111,6 +111,40 @@ func IsRetryableError(err error) bool {
 	}
 
 	return true
+}
+
+// extractStatusCode 从错误文案里抽出 HTTP 状态码。
+// 兼容「状态码: 400」「状态码 400」「code 400」等写法：中文两字后面可带冒号，
+// 数字与后续内容之间可能有冒号/逗号/空格。
+func extractStatusCode(errStr string) (int, bool) {
+	idx := strings.Index(errStr, "状态码")
+	if idx < 0 {
+		idx = strings.Index(errStr, "status code")
+	}
+	if idx < 0 {
+		return 0, false
+	}
+	rest := errStr[idx:]
+	// 从「状态码」之后找第一段连续数字。
+	start := -1
+	for i := 0; i < len(rest); i++ {
+		if rest[i] >= '0' && rest[i] <= '9' {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return 0, false
+	}
+	end := start
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	status, convErr := strconv.Atoi(rest[start:end])
+	if convErr != nil {
+		return 0, false
+	}
+	return status, true
 }
 
 type NotificationService struct{}

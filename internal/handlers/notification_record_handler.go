@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/services"
 	"github.com/gin-gonic/gin"
 )
@@ -90,6 +91,43 @@ func (h *NotificationRecordHandler) GetNotificationStats(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"stats": stats,
+	})
+}
+
+// RetryRecord 对一条失败通知手动重发一次。
+// POST /api/notification-records/:id/retry
+func (h *NotificationRecordHandler) RetryRecord(c *gin.Context) {
+	idStr := c.Param("id")
+	recordID, err := strconv.ParseUint(idStr, 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的记录ID"})
+		return
+	}
+
+	record, err := h.recordService.RetryRecordNow(uint(recordID))
+	if err != nil {
+		// 业务拒绝（正在发送/已成功/无内容）用 400，并保留原错误文案。
+		if ne, ok := err.(*services.NotificationError); ok {
+			c.JSON(http.StatusBadRequest, gin.H{"error": ne.Message})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "重发失败: " + err.Error()})
+		return
+	}
+
+	// 重发本身失败（如渠道仍不可用）要明确告诉用户，而不是返回 200 让人以为成了。
+	if record.Status != models.NotificationStatusSuccess {
+		c.JSON(http.StatusOK, gin.H{
+			"record":    record,
+			"delivered": false,
+			"error":     record.ErrorMessage,
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"record":    record,
+		"delivered": true,
 	})
 }
 

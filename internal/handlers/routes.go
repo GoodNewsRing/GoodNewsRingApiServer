@@ -176,6 +176,8 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		authenticated.GET("/notifications/:id/records", middleware.RequireNotificationAccess(), notificationRecordHandler.GetNotificationRecords)
 		authenticated.GET("/notifications/:id/stats", middleware.RequireNotificationAccess(), notificationRecordHandler.GetNotificationStats)
 		authenticated.GET("/notification-records/:id", middleware.RequireNotificationRecordAccess(), notificationRecordHandler.GetRecordByID)
+		// 失败记录手动重发：自动重试是「等外部恢复」，这是「我已经修好了，现在补发」。
+		authenticated.POST("/notification-records/:id/retry", middleware.RequireNotificationRecordAccess(), notificationRecordHandler.RetryRecord)
 
 		// HTML 采集调试相关
 		authenticated.POST("/scraper/debug", scraperHandler.DebugScraper)
