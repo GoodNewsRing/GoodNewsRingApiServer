@@ -47,6 +47,13 @@ type DashboardWidget struct {
 	TimeRange int    `json:"time_range" gorm:"default:30"`    // 历史天数（line/area/heatmap 用）
 	Color     string `json:"color" gorm:"size:16"`            // 主题色，空用默认
 
+	// ThresholdValue 与 ThresholdDirection 让卡片带上业务语义：
+	// 例如「退款率 > 5% 时标红」「成功率 < 99% 时标橙」。
+	// AI 配置时用它们表达「这个数好还是坏」，而不只是画一条线。
+	ThresholdValue     float64 `json:"threshold_value" gorm:"default:0"`             // 0 表示未设阈值
+	ThresholdDirection string  `json:"threshold_direction" gorm:"size:8;default:''"` // above / below
+	ThresholdColor     string  `json:"threshold_color" gorm:"size:16"`               // 触发时的颜色
+
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
 	DeletedAt gorm.DeletedAt `json:"deleted_at" gorm:"index"`

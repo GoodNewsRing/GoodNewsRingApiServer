@@ -50,6 +50,12 @@ type DashboardWidgetInput struct {
 	Height    int    `json:"height"`
 	TimeRange int    `json:"time_range"`
 	Color     string `json:"color"`
+
+	// 阈值让卡片带上业务语义：例如「退款率 > 5% 标红」。
+	// 只有 stat / gauge 这类单值图表会用到。
+	ThresholdValue     float64 `json:"threshold_value"`
+	ThresholdDirection string  `json:"threshold_direction"` // above / below
+	ThresholdColor     string  `json:"threshold_color"`
 }
 
 // DashboardWidgetTypeMeta 是一种图表类型的能力说明，供 AI / 外部工具发现可用图表。
@@ -146,6 +152,23 @@ func (s *DashboardWidgetService) ValidateWidgets(userID uint, inputs []Dashboard
 			issues = append(issues, WidgetValidationIssue{Index: i, Field: "color", Level: "warn",
 				Message: "颜色不是 #RGB/#RRGGBB，会被忽略"})
 		}
+
+		// 阈值：只有 stat / gauge 两个单值图表支持，别的类型设了也不生效。
+		if in.ThresholdValue != 0 || in.ThresholdDirection != "" || in.ThresholdColor != "" {
+			if typ != "stat" && typ != "gauge" {
+				issues = append(issues, WidgetValidationIssue{Index: i, Field: "threshold", Level: "warn",
+					Message: "阈值只在 stat / gauge 上生效，该类型设了也不会用"})
+			} else {
+				if in.ThresholdDirection != "above" && in.ThresholdDirection != "below" {
+					issues = append(issues, WidgetValidationIssue{Index: i, Field: "threshold_direction", Level: "error",
+						Message: "threshold_direction 必须是 above 或 below"})
+				}
+				if in.ThresholdColor == "" || NormalizeWidgetColor(in.ThresholdColor) == "" {
+					issues = append(issues, WidgetValidationIssue{Index: i, Field: "threshold_color", Level: "warn",
+						Message: "未给合法 threshold_color，触发阈值时用默认警示色"})
+				}
+			}
+		}
 	}
 	return issues
 }
@@ -217,14 +240,23 @@ func normalizeDashboardWidgetInput(in DashboardWidgetInput) (models.DashboardWid
 		timeRange = 365
 	}
 
+	// 阈值方向只有 above / below，其他值一律清空（等于没设阈值）。
+	direction := strings.TrimSpace(in.ThresholdDirection)
+	if direction != "above" && direction != "below" {
+		direction = ""
+	}
+
 	return models.DashboardWidget{
-		Type:      models.DashboardWidgetType(typ),
-		Title:     title,
-		MetricIDs: string(idsJSON),
-		Span:      span,
-		Height:    height,
-		TimeRange: timeRange,
-		Color:     NormalizeWidgetColor(in.Color),
+		Type:               models.DashboardWidgetType(typ),
+		Title:              title,
+		MetricIDs:          string(idsJSON),
+		Span:               span,
+		Height:             height,
+		TimeRange:          timeRange,
+		Color:              NormalizeWidgetColor(in.Color),
+		ThresholdValue:     in.ThresholdValue,
+		ThresholdDirection: direction,
+		ThresholdColor:     NormalizeWidgetColor(in.ThresholdColor),
 	}, nil
 }
 
@@ -268,14 +300,17 @@ func (s *DashboardWidgetService) UpdateWidget(userID, widgetID uint, in Dashboar
 		return nil, err
 	}
 	updates := map[string]interface{}{
-		"type":       normalized.Type,
-		"title":      normalized.Title,
-		"metric_ids": normalized.MetricIDs,
-		"span":       normalized.Span,
-		"order":      in.Order,
-		"height":     normalized.Height,
-		"time_range": normalized.TimeRange,
-		"color":      normalized.Color,
+		"type":                normalized.Type,
+		"title":               normalized.Title,
+		"metric_ids":          normalized.MetricIDs,
+		"span":                normalized.Span,
+		"order":               in.Order,
+		"height":              normalized.Height,
+		"time_range":          normalized.TimeRange,
+		"color":               normalized.Color,
+		"threshold_value":     normalized.ThresholdValue,
+		"threshold_direction": normalized.ThresholdDirection,
+		"threshold_color":     normalized.ThresholdColor,
 	}
 	if err := database.DB.Model(&widget).Updates(updates).Error; err != nil {
 		return nil, err
