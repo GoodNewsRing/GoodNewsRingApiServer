@@ -250,12 +250,18 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		// 桌面聚合数据（仪表盘与产品卡用；单请求返回跨产品摘要，避免前端 N+1）
 		authenticated.GET("/workbench/overview", workbenchHandler.GetOverview)
 
-		// 首页看板的自定义卡片（用户级配置，与 PinnedProduct 同一隔离约定）
-		authenticated.GET("/dashboard/widgets", dashboardWidgetHandler.ListWidgets)
-		authenticated.POST("/dashboard/widgets", dashboardWidgetHandler.CreateWidget)
-		authenticated.PUT("/dashboard/widgets/order", dashboardWidgetHandler.ReorderWidgets)
-		authenticated.PUT("/dashboard/widgets/:id", dashboardWidgetHandler.UpdateWidget)
-		authenticated.DELETE("/dashboard/widgets/:id", dashboardWidgetHandler.DeleteWidget)
+		// 首页看板的自定义卡片（用户级配置，与 PinnedProduct 同一隔离约定）。
+		// 全部要求 user 级凭证：product/metric 级 token 不该能改某个用户的首页看板，
+		// 它们是给「往某个产品上报/读取数据」用的，与看板偏好无关。
+		dashboardWidgetGroup := authenticated.Group("/dashboard/widgets")
+		dashboardWidgetGroup.Use(middleware.RequireUserToken())
+		dashboardWidgetGroup.GET("", dashboardWidgetHandler.ListWidgets)
+		dashboardWidgetGroup.POST("", dashboardWidgetHandler.CreateWidget)
+		dashboardWidgetGroup.PUT("/order", dashboardWidgetHandler.ReorderWidgets)
+		dashboardWidgetGroup.GET("/catalog", dashboardWidgetHandler.GetCatalog)
+		dashboardWidgetGroup.POST("/validate", dashboardWidgetHandler.ValidateWidgets)
+		dashboardWidgetGroup.PUT("/:id", dashboardWidgetHandler.UpdateWidget)
+		dashboardWidgetGroup.DELETE("/:id", dashboardWidgetHandler.DeleteWidget)
 
 		// 配置体检：把「配了但不会响」变成可解释的问题清单（只读）。
 		authenticated.GET("/health-check", healthCheckHandler.GetUserHealth)

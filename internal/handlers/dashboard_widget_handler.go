@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/services"
 	"github.com/gin-gonic/gin"
 )
@@ -126,4 +128,69 @@ func (h *DashboardWidgetHandler) ReorderWidgets(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "Order updated"})
+}
+
+// GetCatalog 返回可用图表类型与当前用户可选的指标。
+//
+// AI / Claude Code 接入时先读这个：知道有哪 8 种图表、每种要几个指标，
+// 以及当前用户能引用哪些 metric_id，就不用靠猜。
+func (h *DashboardWidgetHandler) GetCatalog(c *gin.Context) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	type metricOption struct {
+		ID          uint    `json:"id"`
+		Name        string  `json:"name"`
+		Unit        string  `json:"unit"`
+		ProductID   uint    `json:"product_id"`
+		ProductName string  `json:"product_name"`
+		TargetValue float64 `json:"target_value"`
+	}
+
+	var metrics []metricOption
+	database.DB.Model(&models.Metric{}).
+		Select("metrics.id, metrics.name, metrics.unit, metrics.product_id, metrics.target_value, products.name AS product_name").
+		Joins("JOIN products ON products.id = metrics.product_id").
+		Joins("LEFT JOIN product_members ON products.id = product_members.product_id AND product_members.deleted_at IS NULL").
+		Where("metrics.deleted_at IS NULL AND products.deleted_at IS NULL").
+		Where("product_members.user_id = ? OR products.owner_id = ?", userID.(uint), userID.(uint)).
+		Group("metrics.id").
+		Order("products.name, metrics.name").
+		Scan(&metrics)
+	if metrics == nil {
+		metrics = []metricOption{}
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"types":   services.WidgetTypeCatalog,
+		"metrics": metrics,
+	})
+}
+
+// ValidateWidgets 校验一批卡片配置（不落库），供 AI 在批量创建前自检。
+func (h *DashboardWidgetHandler) ValidateWidgets(c *gin.Context) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+	var body struct {
+		Widgets []services.DashboardWidgetInput `json:"widgets"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	issues := h.svc.ValidateWidgets(userID.(uint), body.Widgets)
+	hasError := false
+	for _, i := range issues {
+		if i.Level == "error" {
+			hasError = true
+			break
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": !hasError, "issues": issues})
 }

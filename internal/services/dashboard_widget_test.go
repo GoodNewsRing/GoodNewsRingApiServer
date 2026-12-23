@@ -134,3 +134,58 @@ func TestNormalizeWidgetColor(t *testing.T) {
 		t.Fatal("非法色值应回落空值")
 	}
 }
+
+// TestValidateWidgets 校验 AI 接入前的自检：错误要挡住，警告只提示。
+func TestValidateWidgets(t *testing.T) {
+	db := svc2SetupDB(t)
+	svc2UseGlobalDB(t, db)
+	svc := NewDashboardWidgetService()
+	user := svc2CreateUser(t, db, "dwval", "dwval@x.com", "dwval")
+	other := svc2CreateUser(t, db, "dwother", "dwother@x.com", "dwother")
+
+	mine := &models.Product{Name: "mine", OwnerID: user.ID, WebhookToken: "t1"}
+	db.Create(mine)
+	m1 := &models.Metric{ProductID: mine.ID, Name: "m1", Type: "custom"}
+	db.Create(m1)
+	notMine := &models.Product{Name: "theirs", OwnerID: other.ID, WebhookToken: "t2"}
+	db.Create(notMine)
+	m2 := &models.Metric{ProductID: notMine.ID, Name: "m2", Type: "custom"}
+	db.Create(m2)
+
+	issues := svc.ValidateWidgets(user.ID, []DashboardWidgetInput{
+		{Type: "line", MetricIDs: []uint{m1.ID}},               // ok
+		{Type: "radar", MetricIDs: []uint{m1.ID}},              // 未知类型 error
+		{Type: "stat", MetricIDs: nil},                         // 单指标类型缺指标 error
+		{Type: "stat", MetricIDs: []uint{m1.ID, m1.ID}},        // 多余指标 warn
+		{Type: "events", MetricIDs: []uint{m1.ID}},             // 事件卡忽略指标 warn
+		{Type: "line", MetricIDs: []uint{m2.ID}},               // 别人的指标 error
+		{Type: "line", MetricIDs: []uint{m1.ID}, Color: "red"}, // 非法颜色 warn
+	})
+
+	var errs, warns int
+	for _, i := range issues {
+		if i.Level == "error" {
+			errs++
+		} else {
+			warns++
+		}
+	}
+	if errs != 3 {
+		t.Fatalf("expected 3 errors, got %d (issues=%+v)", errs, issues)
+	}
+	if warns != 3 {
+		t.Fatalf("expected 3 warnings, got %d (issues=%+v)", warns, issues)
+	}
+}
+
+// TestWidgetTypeCatalogMatchesAllowed 目录与白名单必须一致，否则 AI 会读到用不了的类型。
+func TestWidgetTypeCatalogMatchesAllowed(t *testing.T) {
+	if len(WidgetTypeCatalog) != len(widgetAllowedTypes) {
+		t.Fatalf("catalog %d != allowed %d", len(WidgetTypeCatalog), len(widgetAllowedTypes))
+	}
+	for _, m := range WidgetTypeCatalog {
+		if !widgetAllowedTypes[m.Type] {
+			t.Fatalf("catalog type %q 不在白名单里", m.Type)
+		}
+	}
+}

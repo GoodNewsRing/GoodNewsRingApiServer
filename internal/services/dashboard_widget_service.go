@@ -3,6 +3,7 @@ package services
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -49,6 +50,113 @@ type DashboardWidgetInput struct {
 	Height    int    `json:"height"`
 	TimeRange int    `json:"time_range"`
 	Color     string `json:"color"`
+}
+
+// DashboardWidgetTypeMeta 是一种图表类型的能力说明，供 AI / 外部工具发现可用图表。
+type DashboardWidgetTypeMeta struct {
+	Type         string `json:"type"`
+	Label        string `json:"label"`
+	Metrics      string `json:"metrics"` // single / multi / none
+	NeedsHistory bool   `json:"needs_history"`
+}
+
+// WidgetTypeCatalog 是全部可选图表类型，顺序与前端 WIDGET_TYPE_META 一致。
+// AI 接入时先读它，就知道能用哪些图表、各自要几个指标。
+var WidgetTypeCatalog = []DashboardWidgetTypeMeta{
+	{Type: "stat", Label: "数值卡", Metrics: "single", NeedsHistory: true},
+	{Type: "line", Label: "折线图", Metrics: "single", NeedsHistory: true},
+	{Type: "area", Label: "面积图", Metrics: "single", NeedsHistory: true},
+	{Type: "gauge", Label: "仪表盘", Metrics: "single", NeedsHistory: true},
+	{Type: "bar", Label: "柱状图", Metrics: "multi", NeedsHistory: true},
+	{Type: "pie", Label: "环形图", Metrics: "multi", NeedsHistory: true},
+	{Type: "heatmap", Label: "热力图", Metrics: "multi", NeedsHistory: true},
+	{Type: "events", Label: "事件流", Metrics: "none", NeedsHistory: false},
+}
+
+// WidgetValidationIssue 是一条校验问题。Level=error 时的卡片不能创建。
+type WidgetValidationIssue struct {
+	Index   int    `json:"index"`
+	Field   string `json:"field"`
+	Level   string `json:"level"` // error / warn
+	Message string `json:"message"`
+}
+
+// ValidateWidgets 校验一批卡片配置，不落库。
+//
+// 给 AI / 外部工具用：先 POST /validate 拿到问题清单，改完再 POST 创建，
+// 比一条一条试错快得多（批量创建时一条失败会中断整批）。
+func (s *DashboardWidgetService) ValidateWidgets(userID uint, inputs []DashboardWidgetInput) []WidgetValidationIssue {
+	issues := make([]WidgetValidationIssue, 0)
+
+	metricAllowed := map[uint]bool{}
+	// 只允许该用户能访问的指标：别人产品下的指标不该出现在他的看板上
+	var allowedIDs []uint
+	database.DB.Model(&models.Metric{}).
+		Select("metrics.id").
+		Joins("JOIN products ON products.id = metrics.product_id").
+		Joins("LEFT JOIN product_members ON products.id = product_members.product_id AND product_members.deleted_at IS NULL").
+		Where("metrics.deleted_at IS NULL").
+		Where("products.deleted_at IS NULL").
+		Where("product_members.user_id = ? OR products.owner_id = ?", userID, userID).
+		Group("metrics.id").
+		Pluck("id", &allowedIDs)
+	for _, id := range allowedIDs {
+		metricAllowed[id] = true
+	}
+
+	for i, in := range inputs {
+		typ := strings.TrimSpace(in.Type)
+		if !widgetAllowedTypes[typ] {
+			issues = append(issues, WidgetValidationIssue{Index: i, Field: "type", Level: "error",
+				Message: "不支持的图表类型: " + typ})
+			continue
+		}
+		meta := widgetTypeMetaOf(typ)
+		switch meta.Metrics {
+		case "none":
+			if len(in.MetricIDs) > 0 {
+				issues = append(issues, WidgetValidationIssue{Index: i, Field: "metric_ids", Level: "warn",
+					Message: "events 类型不使用指标，这些 metric_ids 会被忽略"})
+			}
+		case "single":
+			if len(in.MetricIDs) == 0 {
+				issues = append(issues, WidgetValidationIssue{Index: i, Field: "metric_ids", Level: "error",
+					Message: "该图表类型需要恰好一个指标"})
+			} else if len(in.MetricIDs) > 1 {
+				issues = append(issues, WidgetValidationIssue{Index: i, Field: "metric_ids", Level: "warn",
+					Message: "该图表类型只用第一个指标，其余会被忽略"})
+			}
+		case "multi":
+			if len(in.MetricIDs) == 0 {
+				issues = append(issues, WidgetValidationIssue{Index: i, Field: "metric_ids", Level: "error",
+					Message: "该图表类型需要至少一个指标"})
+			}
+		}
+		for _, mid := range in.MetricIDs {
+			if !metricAllowed[mid] {
+				issues = append(issues, WidgetValidationIssue{Index: i, Field: "metric_ids", Level: "error",
+					Message: fmt.Sprintf("指标 %d 不存在或当前用户无权访问", mid)})
+			}
+		}
+		if in.Span != 0 && (in.Span < 1 || in.Span > 12) {
+			issues = append(issues, WidgetValidationIssue{Index: i, Field: "span", Level: "warn",
+				Message: "宽度超出 1-12，会被归一到 6"})
+		}
+		if in.Color != "" && NormalizeWidgetColor(in.Color) == "" {
+			issues = append(issues, WidgetValidationIssue{Index: i, Field: "color", Level: "warn",
+				Message: "颜色不是 #RGB/#RRGGBB，会被忽略"})
+		}
+	}
+	return issues
+}
+
+func widgetTypeMetaOf(typ string) DashboardWidgetTypeMeta {
+	for _, m := range WidgetTypeCatalog {
+		if m.Type == typ {
+			return m
+		}
+	}
+	return DashboardWidgetTypeMeta{}
 }
 
 // GetUserWidgets 返回用户的所有看板卡片。
