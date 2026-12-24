@@ -449,36 +449,79 @@ func EvaluateTriggerCondition(conditionJSON string, oldValue, newValue float64) 
 	return triggered, reason, nil
 }
 
+// 触发判定原因码（EventExplanation / 收件箱解释的前端渲染依据）。
+//
+// Evaluate 原本只返回一句中文说明，AI 与中文界面够用，但英文界面会看到中文，
+// 且前端无法可靠地按文案分支。这里把「为什么没命中」升成稳定代码 + 原文双份：
+// 前端按 Code 渲染本地化文案，原文留给 AI 与日志（不丢信息）。
+const (
+	ReasonCodeAnyIncrease         = "any_increase"
+	ReasonCodeNoIncrease          = "no_increase"
+	ReasonCodeAnyDecrease         = "any_decrease"
+	ReasonCodeNoDecrease          = "no_decrease"
+	ReasonCodeThresholdReached    = "threshold_reached"
+	ReasonCodeThresholdNotReached = "threshold_not_reached"
+	ReasonCodeBaseZeroPositive    = "base_zero_positive"
+	ReasonCodePercentReached      = "percent_reached"
+	ReasonCodePercentNotReached   = "percent_not_reached"
+	ReasonCodeCompareLTCrossed    = "compare_lt_crossed"
+	ReasonCodeCompareLTSustained  = "compare_lt_sustained"
+	ReasonCodeCompareLTNotBelow   = "compare_lt_not_below"
+	ReasonCodeCompareGTCrossed    = "compare_gt_crossed"
+	ReasonCodeCompareGTSustained  = "compare_gt_sustained"
+	ReasonCodeCompareGTNotAbove   = "compare_gt_not_above"
+	ReasonCodeCompareNoDirection  = "compare_no_direction"
+	ReasonCodeMilestoneCrossed    = "milestone_crossed"
+	ReasonCodeMilestoneNotCrossed = "milestone_not_crossed"
+	ReasonCodeTargetReached       = "target_reached"
+	ReasonCodeTargetNotReached    = "target_not_reached"
+	ReasonCodeTargetUnset         = "target_unset"
+	ReasonCodeUnknownType         = "unknown_type"
+)
+
+// TriggerReason 一次判定的原因：稳定代码 + 可读原文。
+type TriggerReason struct {
+	Code string `json:"code"`
+	Text string `json:"text"`
+}
+
 // Evaluate 对一次变化求值。返回 (是否触发, 人类可读原因)。
 func (c TriggerCondition) Evaluate(oldValue, newValue float64) (bool, string) {
+	triggered, reason := c.EvaluateDetailed(oldValue, newValue)
+	return triggered, reason.Text
+}
+
+// EvaluateDetailed 在 Evaluate 的基础上多返回一个稳定原因码。
+// 判定逻辑只此一份：Evaluate 委托到这里，避免两套实现漂移。
+func (c TriggerCondition) EvaluateDetailed(oldValue, newValue float64) (bool, TriggerReason) {
 	change := newValue - oldValue
 
 	switch c.Type {
 	case "", TriggerConditionTypeAny:
 		if change > 0 {
-			return true, "任意正向变化"
+			return true, TriggerReason{ReasonCodeAnyIncrease, "任意正向变化"}
 		}
-		return false, "无正向变化"
+		return false, TriggerReason{ReasonCodeNoIncrease, "无正向变化"}
 	case TriggerConditionTypeDecrease:
 		if change < 0 {
-			return true, "任意负向变化"
+			return true, TriggerReason{ReasonCodeAnyDecrease, "任意负向变化"}
 		}
-		return false, "无负向变化"
+		return false, TriggerReason{ReasonCodeNoDecrease, "无负向变化"}
 	case TriggerConditionTypeAbsolute:
 		if change >= c.Threshold {
-			return true, "变化量达到阈值"
+			return true, TriggerReason{ReasonCodeThresholdReached, "变化量达到阈值"}
 		}
-		return false, "变化量未达阈值"
+		return false, TriggerReason{ReasonCodeThresholdNotReached, "变化量未达阈值"}
 	case TriggerConditionTypeRelative:
 		if oldValue == 0 {
 			triggered := change > 0
-			return triggered, "基准值为 0，按正向变化判定"
+			return triggered, TriggerReason{ReasonCodeBaseZeroPositive, "基准值为 0，按正向变化判定"}
 		}
 		percent := (change / oldValue) * 100
 		if percent >= c.Threshold {
-			return true, "变化百分比达到阈值"
+			return true, TriggerReason{ReasonCodePercentReached, "变化百分比达到阈值"}
 		}
-		return false, "变化百分比未达阈值"
+		return false, TriggerReason{ReasonCodePercentNotReached, "变化百分比未达阈值"}
 	case TriggerConditionTypeCompare:
 		// 数值阈值是「跨过阈值」而不是「处于阈值某侧」：
 		// 只按当前值判定的话，保持在阈值以上（或以下）期间每次上报都会再响一次，
@@ -487,22 +530,22 @@ func (c TriggerCondition) Evaluate(oldValue, newValue float64) (bool, string) {
 		switch c.Compare {
 		case TriggerCompareLT:
 			if newValue < c.Threshold && oldValue >= c.Threshold {
-				return true, "当前值向下跨过阈值"
+				return true, TriggerReason{ReasonCodeCompareLTCrossed, "当前值向下跨过阈值"}
 			}
 			if newValue < c.Threshold {
-				return false, "当前值持续低于阈值（未再次跨过）"
+				return false, TriggerReason{ReasonCodeCompareLTSustained, "当前值持续低于阈值（未再次跨过）"}
 			}
-			return false, "当前值未低于阈值"
+			return false, TriggerReason{ReasonCodeCompareLTNotBelow, "当前值未低于阈值"}
 		case TriggerCompareGT:
 			if newValue > c.Threshold && oldValue <= c.Threshold {
-				return true, "当前值向上跨过阈值"
+				return true, TriggerReason{ReasonCodeCompareGTCrossed, "当前值向上跨过阈值"}
 			}
 			if newValue > c.Threshold {
-				return false, "当前值持续高于阈值（未再次跨过）"
+				return false, TriggerReason{ReasonCodeCompareGTSustained, "当前值持续高于阈值（未再次跨过）"}
 			}
-			return false, "当前值未高于阈值"
+			return false, TriggerReason{ReasonCodeCompareGTNotAbove, "当前值未高于阈值"}
 		default:
-			return false, "compare 条件缺少比较方向"
+			return false, TriggerReason{ReasonCodeCompareNoDirection, "compare 条件缺少比较方向"}
 		}
 	case TriggerConditionTypeMilestone:
 		// 跨过任意档位（默认整百，可用 Milestone 指定步长如 10000）。
@@ -513,18 +556,18 @@ func (c TriggerCondition) Evaluate(oldValue, newValue float64) (bool, string) {
 			unit = 100
 		}
 		if v, ok := MilestoneValue(oldValue, newValue, unit); ok {
-			return true, fmt.Sprintf("跨过里程碑 %s", FormatMilestoneNumber(v))
+			return true, TriggerReason{ReasonCodeMilestoneCrossed, fmt.Sprintf("跨过里程碑 %s", FormatMilestoneNumber(v))}
 		}
-		return false, "本次未跨过任何里程碑"
+		return false, TriggerReason{ReasonCodeMilestoneNotCrossed, "本次未跨过任何里程碑"}
 	case TriggerConditionTypeTarget:
 		// 跨过指标目标值（TargetValue）。目标有效性由调用方在组装条件时填入
 		// Threshold；这里按「新值 >= 目标 且 旧值 < 目标」判定一次。
 		if c.Threshold > 0 && newValue >= c.Threshold && oldValue < c.Threshold {
-			return true, fmt.Sprintf("达成目标 %s", FormatMilestoneNumber(c.Threshold))
+			return true, TriggerReason{ReasonCodeTargetReached, fmt.Sprintf("达成目标 %s", FormatMilestoneNumber(c.Threshold))}
 		}
-		return false, "本次未达成目标"
+		return false, TriggerReason{ReasonCodeTargetNotReached, "本次未达成目标"}
 	default:
-		return false, "未知触发条件类型"
+		return false, TriggerReason{ReasonCodeUnknownType, "未知触发条件类型"}
 	}
 }
 

@@ -12,12 +12,14 @@ import (
 // ScreenEventHandler 大屏事件API处理器
 type ScreenEventHandler struct {
 	screenEventService *services.ScreenEventService
+	explainer          *services.EventExplainer
 }
 
 // NewScreenEventHandler 创建新的大屏事件处理器
 func NewScreenEventHandler() *ScreenEventHandler {
 	return &ScreenEventHandler{
 		screenEventService: services.NewScreenEventService(),
+		explainer:          services.NewEventExplainer(),
 	}
 }
 
@@ -61,7 +63,7 @@ func (h *ScreenEventHandler) GetRecentEvents(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"events": events})
+	c.JSON(http.StatusOK, gin.H{"events": h.explainer.BuildEventViews(events)})
 }
 
 // MarkEventAsRead 标记事件为已读
@@ -196,7 +198,7 @@ func (h *ScreenEventHandler) GetEventByID(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"event": event})
+	c.JSON(http.StatusOK, gin.H{"event": h.explainer.ViewOf(event)})
 }
 
 // GetEventsByMetric 根据指标获取事件
@@ -316,7 +318,10 @@ func (h *ScreenEventHandler) GetMyUnreadEvents(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"events": events, "count": len(events)})
+	// 带上人话解释：收件箱是「一进来就知道今天发生了什么」的地方，
+	// 只给 fired/cooldown 这类判定位等于没解释。解释由已有字段派生，不改事件本身。
+	views := h.explainer.BuildInboxViews(events)
+	c.JSON(http.StatusOK, gin.H{"events": views, "count": len(views)})
 }
 
 // MarkMyEventsRead 把当前用户可访问产品的未读事件全部标记为已读。

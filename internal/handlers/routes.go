@@ -52,6 +52,7 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 	webhookHandler := NewWebhookHandler()
 	githubApiTokenHandler := NewGitHubApiTokenHandler()
 	screenEventHandler := NewScreenEventHandler()
+	shareHandler := NewShareHandler()
 	pinnedProductHandler := NewPinnedProductHandler()
 	dashboardHandler := NewDashboardHandler()
 	apiTokenHandler := NewApiTokenHandler()
@@ -103,6 +104,11 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 
 		// 大屏监控数据（公开访问）
 		api.GET("/products/:id/dashboard-metrics", metricHandler.GetProductDashboardMetrics)
+
+		// 对外分享快照（公开访问，只读、白名单字段）。
+		// 分享页要给客户/老板看，必须免登录；内涵盖的信息比大屏少，
+		// 只是「产品现在怎么样」的一句话版本。
+		api.GET("/products/:id/share", shareHandler.GetProductShareSnapshot)
 
 		// 音频文件读取（公开访问）。大屏免登录，铃声必须能匿名播放；
 		// 文件用不可枚举的随机 slug 寻址，不暴露产品与用户。

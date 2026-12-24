@@ -126,6 +126,17 @@ type TriggerOutcome struct {
 	Suppressed  []string `json:"suppressed,omitempty"`  // 命中但处于静默期的提醒名
 	NotMatched  []string `json:"not_matched,omitempty"` // 未命中条件的提醒名
 	ActionCount int      `json:"action_count"`          // 最终下发的动作条数
+
+	// NotMatchedReasons 记录每条未命中提醒「差在哪」，key 是提醒名。
+	// 只有提醒名不够回答「为什么没响」：「阈值 +100，实际 +5」比「未命中 2 条」
+	// 有用得多。由求值方用 models.TriggerCondition.EvaluateDetailed 填入
+	// 代码 + 原文，前端按代码本地化，原文留给 AI/日志。
+	NotMatchedReasons map[string]TriggerReason `json:"not_matched_reasons,omitempty"`
+	// SuppressedUntil 各被静默期抑制的提醒「何时恢复」，key 是提醒名。
+	// 「30 分钟静默，11:20 才会再报」是用户真正想知道的。
+	SuppressedUntil map[string]time.Time `json:"suppressed_until,omitempty"`
+	// Milestone 本次跨过的里程碑数值（milestone / target 条件命中时），供解释文案用。
+	Milestone float64 `json:"milestone,omitempty"`
 }
 
 // IsRecentlyFetched 检查是否在指定时间内已经抓取过

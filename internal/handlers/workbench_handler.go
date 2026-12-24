@@ -25,6 +25,7 @@ type WorkbenchHandler struct {
 	screenEventService  *services.ScreenEventService
 	notificationService *services.ProductNotificationService
 	recordService       *services.NotificationRecordService
+	storyService        *services.TodayStoryService
 }
 
 func NewWorkbenchHandler() *WorkbenchHandler {
@@ -35,29 +36,30 @@ func NewWorkbenchHandler() *WorkbenchHandler {
 		screenEventService:  services.NewScreenEventService(),
 		notificationService: services.NewProductNotificationService(),
 		recordService:       services.NewNotificationRecordService(),
+		storyService:        services.NewTodayStoryService(),
 	}
 }
 
 // MetricTrendPoint 是某个指标最近一次与前一天的值，用于在卡片上画迷你趋势。
 type MetricTrendPoint struct {
-	MetricID      uint      `json:"metric_id"`
-	MetricName    string    `json:"metric_name"`
-	ProductID     uint      `json:"product_id"`
-	ProductName   string    `json:"product_name"`
-	Unit          string    `json:"unit"`
-	CurrentValue  float64   `json:"current_value"`
-	Change        float64   `json:"change"`
-	HasData       bool      `json:"has_data"`
-	LastReportAt  time.Time `json:"last_report_at"`
-	Spark         []float64 `json:"spark"` // 最近 N 次上报的值，按时间升序
+	MetricID     uint      `json:"metric_id"`
+	MetricName   string    `json:"metric_name"`
+	ProductID    uint      `json:"product_id"`
+	ProductName  string    `json:"product_name"`
+	Unit         string    `json:"unit"`
+	CurrentValue float64   `json:"current_value"`
+	Change       float64   `json:"change"`
+	HasData      bool      `json:"has_data"`
+	LastReportAt time.Time `json:"last_report_at"`
+	Spark        []float64 `json:"spark"` // 最近 N 次上报的值，按时间升序
 }
 
 // TodayEventSummary 今日事件汇总（按产品）。
 type TodayEventSummary struct {
-	Total       int `json:"total"`
-	Increase    int `json:"increase"`
-	Decrease    int `json:"decrease"`
-	Unread      int `json:"unread"`
+	Total    int `json:"total"`
+	Increase int `json:"increase"`
+	Decrease int `json:"decrease"`
+	Unread   int `json:"unread"`
 }
 
 // NotificationHealthSummary 通知渠道健康度汇总。
@@ -72,22 +74,26 @@ type NotificationHealthSummary struct {
 
 // WorkbenchOverview 是 GET /api/workbench/overview 的响应。
 type WorkbenchOverview struct {
-	Products       []WorkbenchProduct        `json:"products"`
-	MetricTrends   []MetricTrendPoint        `json:"metric_trends"`
-	TodayEvents    TodayEventSummary         `json:"today_events"`
-	Notification   NotificationHealthSummary `json:"notification_health"`
+	Products     []WorkbenchProduct        `json:"products"`
+	MetricTrends []MetricTrendPoint        `json:"metric_trends"`
+	TodayEvents  TodayEventSummary         `json:"today_events"`
+	Notification NotificationHealthSummary `json:"notification_health"`
+	// TodayStory 今日战报：把「今天发生了什么」叙述成一句话。
+	// 单独成一个字段（而不是塞进 today_events），因为它是给首页最上方那张
+	// 卡片用的整句叙述，前端拿到 code 后按本地化表渲染，不需要理解统计口径。
+	TodayStory *services.TodayStory `json:"today_story"`
 }
 
 // WorkbenchProduct 是桌面卡片用的产品摘要。
 type WorkbenchProduct struct {
-	ID           uint   `json:"id"`
-	Name         string `json:"name"`
-	Description  string `json:"description"`
-	GithubRepo   string `json:"github_repo"`
-	MetricCount  int    `json:"metric_count"`
-	AlertCount   int    `json:"alert_count"`
-	NotificationCount int `json:"notification_count"`
-	LastReportAt *time.Time `json:"last_report_at"`
+	ID                uint       `json:"id"`
+	Name              string     `json:"name"`
+	Description       string     `json:"description"`
+	GithubRepo        string     `json:"github_repo"`
+	MetricCount       int        `json:"metric_count"`
+	AlertCount        int        `json:"alert_count"`
+	NotificationCount int        `json:"notification_count"`
+	LastReportAt      *time.Time `json:"last_report_at"`
 }
 
 // startOfWorkbenchDay 返回本地零点，用于「今日事件」的边界。
@@ -215,6 +221,14 @@ func (h *WorkbenchHandler) GetOverview(c *gin.Context) {
 	if len(out.MetricTrends) > 8 {
 		out.MetricTrends = out.MetricTrends[:8]
 	}
+
+	// 今日战报：只传产品 ID，归属过滤已经在 GetUserProducts 里做过，
+	// 战报服务不再接触用户身份，也就没有越权的可能。
+	productIDs := make([]uint, 0, len(products))
+	for _, p := range products {
+		productIDs = append(productIDs, p.ID)
+	}
+	out.TodayStory = h.storyService.BuildTodayStory(productIDs, time.Now())
 
 	c.JSON(http.StatusOK, gin.H{"overview": out})
 }

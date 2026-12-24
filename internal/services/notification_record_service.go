@@ -249,7 +249,7 @@ func (s *NotificationRecordService) MarkAsRetrying(recordID uint, nextRetryAt ti
 // 必须同时清空 error_message：重试或手动重发成功时，上一次尝试留下的错误
 // 会残留在「成功」记录上，记录详情页会显示「成功」却带着「状态码: 401」。
 func (s *NotificationRecordService) MarkAsSuccess(recordID uint, responsePayload string) error {
-	return s.db.Model(&models.NotificationRecord{}).
+	err := s.db.Model(&models.NotificationRecord{}).
 		Where("id = ?", recordID).
 		Updates(map[string]interface{}{
 			"status":           models.NotificationStatusSuccess,
@@ -257,6 +257,12 @@ func (s *NotificationRecordService) MarkAsSuccess(recordID uint, responsePayload
 			"error_message":    "",
 			"next_retry_at":    nil,
 		}).Error
+	if err != nil {
+		return err
+	}
+	// 成功是「渠道恢复」的唯一证据：若此前报过失败告警，这里把闭环补上。
+	NotifyChannelRecoveredBestEffort(s.db, recordID)
+	return nil
 }
 
 // MarkAsFailed 标记为永久失败

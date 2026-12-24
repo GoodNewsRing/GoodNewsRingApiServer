@@ -123,6 +123,9 @@ func (s *MetricService) getAlertPlansForMetric(metric *models.Metric, change, ol
 	plans := make([]*models.AlertPlan, 0, len(alerts))
 	configured := 0
 	outcome := models.TriggerOutcome{}
+	notMatchedReasons := map[string]models.TriggerReason{}
+	suppressedUntil := map[string]time.Time{}
+	var milestone float64
 	for i := range alerts {
 		alert := &alerts[i]
 		if !alert.Enabled {
@@ -134,12 +137,21 @@ func (s *MetricService) getAlertPlansForMetric(metric *models.Metric, change, ol
 		// 静默期内不产出动作：GitHub 每 5 分钟同步一次，增长提醒会持续触发。
 		if alert.InCooldown(time.Now()) {
 			outcome.Suppressed = append(outcome.Suppressed, alert.Name)
+			if alert.LastTriggeredAt != nil && alert.CooldownMinutes > 0 {
+				suppressedUntil[alert.Name] = alert.LastTriggeredAt.Add(
+					time.Duration(alert.CooldownMinutes) * time.Minute)
+			}
 			continue
 		}
 
 		triggered, err := alertService.CheckTriggerConditionForMetric(alert.TriggerCondition, newValue, oldValue, metric.TargetValue)
 		if err != nil || !triggered {
 			outcome.NotMatched = append(outcome.NotMatched, alert.Name)
+			// 「未命中」的判定位还不够回答「为什么没响」：把 Evaluate 给出的
+			// 具体原因（如「变化量未达阈值」）记下来，事件详情/收件箱用它解释。
+			if reason, ok := triggerConditionReason(alert.TriggerCondition, oldValue, newValue, metric.TargetValue); ok {
+				notMatchedReasons[alert.Name] = reason
+			}
 			continue
 		}
 
@@ -149,6 +161,9 @@ func (s *MetricService) getAlertPlansForMetric(metric *models.Metric, change, ol
 		vars := variables
 		if ms := alertService.TriggeredMilestone(alert.TriggerCondition, newValue, oldValue, metric.TargetValue); ms > 0 {
 			vars.MilestoneValue = ms
+			if ms > milestone {
+				milestone = ms
+			}
 		}
 		speechText := ""
 		if alert.SpeechText != "" {
@@ -172,6 +187,8 @@ func (s *MetricService) getAlertPlansForMetric(metric *models.Metric, change, ol
 			}
 			outcome.ActionCount += len(p.Actions)
 		}
+		outcome.Milestone = milestone
+		attachOutcomeDetail(&outcome, notMatchedReasons, suppressedUntil)
 		result.Plans = plans
 		result.Outcome = outcome
 		return result
@@ -186,6 +203,7 @@ func (s *MetricService) getAlertPlansForMetric(metric *models.Metric, change, ol
 		} else {
 			outcome.Status = models.TriggerStatusNotMatched
 		}
+		attachOutcomeDetail(&outcome, notMatchedReasons, suppressedUntil)
 		result.Outcome = outcome
 		return result
 	}
@@ -201,6 +219,42 @@ func (s *MetricService) getAlertPlansForMetric(metric *models.Metric, change, ol
 	result.Plans = fb
 	result.Outcome = outcome
 	return result
+}
+
+// attachOutcomeDetail 把「为什么没响」的细节挂到判定摘要上。
+// 只写非空 map，避免落库出一个满是 null 的 JSON。
+func attachOutcomeDetail(outcome *models.TriggerOutcome, notMatchedReasons map[string]models.TriggerReason, suppressedUntil map[string]time.Time) {
+	if len(notMatchedReasons) > 0 {
+		outcome.NotMatchedReasons = notMatchedReasons
+	}
+	if len(suppressedUntil) > 0 {
+		outcome.SuppressedUntil = suppressedUntil
+	}
+}
+
+// triggerConditionReason 取某个提醒对本次变化「没命中」的具体原因。
+// 复用 models.TriggerCondition.Evaluate 的同一套判定，避免解释与真实判定漂移。
+// 条件非法或类型未知时返回空串（调用方不放原因，只说「未命中」）。
+func triggerConditionReason(conditionJSON string, oldValue, newValue, targetValue float64) (models.TriggerReason, bool) {
+	if strings.TrimSpace(conditionJSON) == "" {
+		return models.TriggerReason{}, false
+	}
+	var condition models.TriggerCondition
+	if err := json.Unmarshal([]byte(conditionJSON), &condition); err != nil {
+		return models.TriggerReason{}, false
+	}
+	if !models.IsTriggerConditionTypeValid(condition.Type) {
+		return models.TriggerReason{}, false
+	}
+	// target 条件要把目标值填进阈值，否则解释会误报「未达阈值」而不说「没设目标」。
+	if condition.Type == models.TriggerConditionTypeTarget {
+		if targetValue <= 0 {
+			return models.TriggerReason{Code: models.ReasonCodeTargetUnset, Text: "指标未设置目标值"}, true
+		}
+		condition.Threshold = targetValue
+	}
+	_, reason := condition.EvaluateDetailed(oldValue, newValue)
+	return reason, true
 }
 
 // fallbackPlans 没配任何提醒时用指标名拼一句兜底播报。

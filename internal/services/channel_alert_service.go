@@ -1,6 +1,7 @@
 package services
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"time"
@@ -50,6 +51,9 @@ const channelAlertDedupeWindow = 6 * time.Hour
 
 // ChannelAlertCode 系统消息的机器码，前端据此在消息中心展示不同图标。
 const ChannelAlertCode = "channel_failure"
+
+// ChannelRecoveredCode 渠道恢复的系统消息机器码（与告警配对）。
+const ChannelRecoveredCode = "channel_recovered"
 
 // NotifyChannelFailure 在渠道记录被标记永久失败时调用。
 //
@@ -136,6 +140,152 @@ func (s *ChannelAlertService) NotifyChannelFailure(recordID uint) (bool, error) 
 		wrote++
 	}
 	return wrote > 0, nil
+}
+
+// NotifyChannelRecovered 在渠道「告警之后又发送成功」时把闭环补上。
+//
+// 问题：坏的时候报了（channel_failure），修好之后没有任何人知道；消息中心里那条
+// 「发送失败」永远停在那里，用户会积累一堆未读告警直到全部忽略。
+//
+// 做法：
+//   - 只在该渠道确实有**未处理的**失败告警（未读的 channel_failure 消息）时才写恢复消息；
+//   - 写恢复消息的同时把旧的失败告警标为已读（「已处理」），这样同一渠道反复成功
+//     找不到未读失败告警，自然不会重复写恢复消息（无需额外去重表）；
+//   - 若从未报过失败（渠道一直是好的），成功是常态，不打扰。
+func (s *ChannelAlertService) NotifyChannelRecovered(recordID uint) (bool, error) {
+	var record models.NotificationRecord
+	if err := s.db.First(&record, recordID).Error; err != nil {
+		return false, fmt.Errorf("通知记录不存在: %w", err)
+	}
+
+	var notification models.ProductNotification
+	if err := s.db.First(&notification, record.NotificationConfigID).Error; err != nil {
+		return false, fmt.Errorf("通知配置不存在: %w", err)
+	}
+
+	// 找该渠道仍未处理的失败告警。RelatedID 存的是产品 ID，渠道 ID 在 ExtraData 里，
+	// 这里按 related_type + 产品 + 渠道一起过滤，避免把别的渠道的告警标成已处理。
+	var failures []models.Message
+	if err := s.db.Where("type = ? AND related_type = ? AND related_id = ? AND status = ?",
+		models.MessageTypeSystem, ChannelAlertCode, notification.ProductID, models.MessageStatusUnread).
+		Order("created_at DESC").
+		Find(&failures).Error; err != nil {
+		return false, err
+	}
+
+	// 按用户收集该渠道的全部未读失败告警：一个人只收一条恢复消息，但他手上
+	// 叠着的所有旧告警都要一起标为已处理。
+	//
+	// 只标最新一条是错的：同一渠道坏了几个小时会留下多条未读告警（冷却窗口
+	// 6h 一过再来一条），恢复后消息中心仍是「已恢复」和一片红的失败告警并列；
+	// 更糟的是未读告警没清空，下一次成功会再写一条恢复消息，幂等失效。
+	openByUser := map[uint][]models.Message{}
+	for _, m := range failures {
+		if messageNotificationID(m.ExtraData) != notification.ID {
+			continue
+		}
+		openByUser[m.ReceiverID] = append(openByUser[m.ReceiverID], m)
+	}
+	if len(openByUser) == 0 {
+		// 没有未处理的失败告警：要么从没坏过，要么已经闭环过了。
+		return false, nil
+	}
+
+	channelName := notification.Name
+	if channelName == "" {
+		channelName = string(notification.Type)
+	}
+
+	// 恢复消息只发给「手上还有未处理失败告警」的人：其他成员本来就没被这条
+	// 渠道的故障打扰过，不该因为修好了再收到一条。
+	recipients, err := s.productRecipients(notification.ProductID)
+	if err != nil {
+		return false, err
+	}
+	if len(recipients) == 0 {
+		return false, nil
+	}
+
+	title := fmt.Sprintf("通知渠道「%s」已恢复", channelName)
+	content := fmt.Sprintf(
+		"渠道「%s」最近一次发送已成功，增长发生时又能正常送达了。\n"+
+			"之前的发送失败告警已自动标记为已处理。",
+		channelName)
+
+	extra := fmt.Sprintf(`{"code":%q,"notification_id":%d,"product_id":%d,"record_id":%d}`,
+		ChannelRecoveredCode, notification.ID, notification.ProductID, record.ID)
+
+	now := time.Now()
+	wrote := 0
+	ids := make([]uint, 0, len(openByUser))
+	for _, userID := range recipients {
+		olds, ok := openByUser[userID]
+		if !ok {
+			continue
+		}
+		msg := &models.Message{
+			Type:        models.MessageTypeSystem,
+			ReceiverID:  userID,
+			Title:       title,
+			Content:     content,
+			Status:      models.MessageStatusUnread,
+			RelatedID:   &notification.ProductID,
+			RelatedType: ChannelRecoveredCode,
+			ExtraData:   extra,
+		}
+		if err := s.messages.CreateMessage(msg); err != nil {
+			log.Printf("[CHANNEL-ALERT] 写入恢复消息失败（用户 %d，渠道 %d）: %v", userID, notification.ID, err)
+			continue
+		}
+		wrote++
+		// 恢复消息写成功，这位名下的所有旧告警一起闭环；写失败则保留未读，
+		// 下次成功还会再尝试（幂等判定依赖未读告警是否存在）。
+		for _, old := range olds {
+			ids = append(ids, old.ID)
+		}
+	}
+
+	// 旧告警标记为已处理，并把「解决时间」写进 ExtraData——前端据此把告警卡片
+	// 显示成「已恢复」而不是单纯的一条已读消息。只处理真正写出了恢复消息的
+	// 那几位用户的告警；写入失败的那位保留未读，下次成功时还会再尝试。
+	if len(ids) > 0 {
+		resolvedExtra := fmt.Sprintf(`{"code":%q,"notification_id":%d,"product_id":%d,"record_id":%d,"resolved":true,"resolved_at":%q}`,
+			ChannelAlertCode, notification.ID, notification.ProductID, record.ID, now.Format(time.RFC3339))
+		if err := s.db.Model(&models.Message{}).Where("id IN ?", ids).
+			Updates(map[string]interface{}{
+				"status":     models.MessageStatusRead,
+				"extra_data": resolvedExtra,
+			}).Error; err != nil {
+			log.Printf("[CHANNEL-ALERT] 标记失败告警已处理失败（渠道 %d）: %v", notification.ID, err)
+		}
+	}
+	return wrote > 0, nil
+}
+
+// NotifyChannelRecoveredBestEffort 是「发送成功」各分支的统一收尾钩子。
+// 闭环是锦上添花：任何错误只记日志，绝不影响记录本身的状态流转。
+func NotifyChannelRecoveredBestEffort(db *gorm.DB, recordID uint) {
+	if db == nil {
+		return
+	}
+	if _, err := NewChannelAlertServiceWithDB(db).NotifyChannelRecovered(recordID); err != nil {
+		log.Printf("[CHANNEL-ALERT] 渠道恢复消息写入失败 (记录ID: %d): %v", recordID, err)
+	}
+}
+
+// messageNotificationID 从系统消息的 ExtraData 里取通知渠道 ID。
+// ExtraData 是 JSON，解析失败按 0 处理（当作不匹配，不误标别人的告警）。
+func messageNotificationID(extra string) uint {
+	if extra == "" {
+		return 0
+	}
+	var payload struct {
+		NotificationID uint `json:"notification_id"`
+	}
+	if err := json.Unmarshal([]byte(extra), &payload); err != nil {
+		return 0
+	}
+	return payload.NotificationID
 }
 
 // productRecipients 返回产品应收到渠道告警的用户：所有者 + 全部成员，
