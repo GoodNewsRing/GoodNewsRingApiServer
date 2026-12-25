@@ -98,6 +98,19 @@ func aiToolSpecs() []aiToolSpec {
 			ArgsExample: `{"product_id": 12}`,
 		},
 		{
+			// 今日战报由后端在规划阶段自动读取并注入（不是可调用循环），
+			// 写成只读工具是为了让模型知道「这类事实已经有了」，
+			// 从而不去编造「今天涨了多少」。
+			Name:        "today_status",
+			Description: "读取今日战报：今天是否有数据变化、值得庆祝的高光（破纪录/达标）、以及今日事件明细（只读）",
+			ArgsExample: `{}`,
+		},
+		{
+			Name:        "week_compare",
+			Description: "读取与上周同日的对比：每个指标上周同日收盘值 vs 当前值、差值与百分比；无对照时明确告知无基准（只读）",
+			ArgsExample: `{}`,
+		},
+		{
 			Name:        "create_github_metrics",
 			Description: "为已有产品接入 GitHub 仓库并补齐缺失的 GitHub 指标（Stars/Forks/Issues/PRs/Watchers）",
 			Writable:    true,
@@ -201,8 +214,9 @@ func buildSystemPrompt(extra string) string {
 
 可执行工具（写操作，用户授权后才执行）：
 ` + writable.String() + `
-只读数据（产品、指标、提醒、通知、最近事件）已由后端自动读取并放进下面的 DATA 段，
-你不需要、也无法调用任何查询工具。
+只读数据（产品、指标、提醒、通知、最近事件、今日战报、与上周同日对比）已由后端自动读取
+并放进下面的 DATA 段，你不需要、也无法调用任何查询工具（today_status / week_compare /
+list_products / get_product_overview 都属于这类只读数据，写进 actions 会被剔除）。
 
 输出要求（必须严格遵守）：
 1. 只能输出一个 JSON 对象，不要输出任何解释性文字、Markdown 代码块标记或多余内容。
@@ -445,6 +459,13 @@ func (s *AIAssistantService) collectContext(user models.User, gw platformClient,
 		lines = append(lines, fmt.Sprintf("- %v | %v | %v | %d", p["id"], p["name"], p["github_repo"], metrics))
 	}
 
+	// 今日战报 + 上周同日对比：回答「今天怎么样 / 比上周好不好」的唯一事实来源。
+	// 放在产品列表之后、聚焦产品之前：它们是用户维度的，与是否选中某个产品无关。
+	// 读失败不出声——宁可让模型追问，也不把「接口暂时读不到」说成「今天没有变化」。
+	if overview, err := gw.getWorkbenchOverview(); err == nil {
+		lines = append(lines, s.todayStatusLines(overview)...)
+	}
+
 	// 明确的目标产品：附带指标/提醒/通知/事件概览（GET /api/products/:id，中间件裁决）。
 	productID := req.ProductID
 	if productID == 0 {
@@ -560,6 +581,181 @@ func (s *AIAssistantService) eventExplainLines(event map[string]interface{}) []s
 		lines = append(lines, "  触发判定明细缺失：说明当时没有可用的判定依据，属于数据缺口而不是「配置错了」")
 	}
 	return lines
+}
+
+// todayStatusLines 把 /workbench/overview 里的 today_story 与 week_compare 拼成上下文。
+//
+// 为什么由后端翻译成中文而不是把 JSON 原样丢给模型：
+//   - today_story 的 code 是给前端本地化用的机读码，模型看到 "updates_only"
+//     既不知道含义，也容易编出一句话；在这里翻成人话，事实只有一个版本。
+//   - 省 token：每条只保留模型回答时真正会引用的事实。
+//
+// 硬约束：没有数据就明确写「没有」，绝不把「上周同日无基准」写成 0%——
+// 0% 会被模型转述成「一点没涨」，那是假结论。这也是前端卡片遵循的同一条规则。
+func (s *AIAssistantService) todayStatusLines(overview map[string]interface{}) []string {
+	if overview == nil {
+		return nil
+	}
+	var lines []string
+
+	if story, ok := overview["today_story"].(map[string]interface{}); ok && story != nil {
+		code, _ := story["code"].(string)
+		lines = append(lines, "今日战报（后端实时计算，以此为准）：")
+		switch code {
+		case "no_products":
+			lines = append(lines, "  - 该用户还没有任何产品，今天没有可播报的变化；如需接入，可按用户要求创建产品/指标。")
+		case "quiet":
+			lines = append(lines, "  - 今天没有任何数据变化（不是读不到数据，而是确实没有上报）。")
+		case "updates_only":
+			lines = append(lines, "  - 今天有数据变化，但没有破纪录或达标级的高光。")
+		case "highlights":
+			lines = append(lines, "  - 今天有值得庆祝的高光：")
+			if list, ok := story["highlights"].([]interface{}); ok {
+				for i, raw := range list {
+					if i >= 5 {
+						break
+					}
+					h, ok := raw.(map[string]interface{})
+					if !ok {
+						continue
+					}
+					lines = append(lines, "    · "+highlightLine(h))
+				}
+			}
+		default:
+			lines = append(lines, "  - 战报状态未知（code="+code+"），不要据此编造今天的结论。")
+		}
+		if list, ok := story["lines"].([]interface{}); ok && len(list) > 0 {
+			lines = append(lines, "  今天的事件明细（指标 | 变化 | 是否已通知）：")
+			for i, raw := range list {
+				if i >= 5 {
+					break
+				}
+				e, ok := raw.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				lines = append(lines, "    · "+todayEventLine(e))
+			}
+		}
+	}
+
+	if compare, ok := overview["week_compare"].(map[string]interface{}); ok && compare != nil {
+		if metrics, ok := compare["metrics"].([]interface{}); ok && len(metrics) > 0 {
+			lines = append(lines, "与上周同日对比（指标 | 产品 | 上周同日 → 当前 | 涨跌）：")
+			shown := 0
+			for _, raw := range metrics {
+				m, ok := raw.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				metricCode, _ := m["code"].(string)
+				// 从没上报过的指标没有信息量，跳过——把「无数据」列满上下文
+				// 只会让模型以为「这些指标今天为 0」。
+				if metricCode == "no_data" {
+					continue
+				}
+				if shown >= 8 {
+					break
+				}
+				lines = append(lines, "  - "+weekCompareLine(m))
+				shown++
+			}
+			if shown == 0 {
+				lines = append(lines, "  - 所有指标都还没有上报过，暂时无法与上周同日对比。")
+			}
+		}
+	}
+
+	return lines
+}
+
+// highlightLine 把一条高光翻成一句事实陈述。
+func highlightLine(h map[string]interface{}) string {
+	metric := fmt.Sprintf("%v", h["metric_name"])
+	product := fmt.Sprintf("%v", h["product_name"])
+	to := jsonFloatText(h["to"])
+	unit := fmt.Sprintf("%v", h["unit"])
+	if unit == "<nil>" {
+		unit = ""
+	}
+	from := jsonFloatText(h["from"])
+	switch code, _ := h["code"].(string); code {
+	case "new_record":
+		return fmt.Sprintf("%s 的「%s」从 %s%s 升到 %s%s，创下历史新高", product, metric, from, unit, to, unit)
+	case "target_reached":
+		return fmt.Sprintf("%s 的「%s」达到 %s%s，首次完成目标", product, metric, to, unit)
+	case "first_value":
+		return fmt.Sprintf("%s 的「%s」开始有数据：%s%s", product, metric, to, unit)
+	default:
+		return fmt.Sprintf("%s 的「%s」到达 %s%s", product, metric, to, unit)
+	}
+}
+
+// todayEventLine 把一条今日事件翻成「指标 从 A 升/降到 B（已/未通知）」。
+func todayEventLine(e map[string]interface{}) string {
+	product := fmt.Sprintf("%v", e["product_name"])
+	params, _ := e["params"].(map[string]interface{})
+	if params == nil {
+		return product
+	}
+	metric := fmt.Sprintf("%v", params["metric"])
+	unit := fmt.Sprintf("%v", params["unit"])
+	if unit == "<nil>" {
+		unit = ""
+	}
+	old := jsonFloatText(params["old"])
+	now := jsonFloatText(params["new"])
+	verb := "升到"
+	if event, _ := params["event"].(string); event == "metric_decrease" {
+		verb = "降到"
+	}
+	notified := "未通知"
+	if n, ok := params["notified"].(bool); ok && n {
+		notified = "已通知"
+	}
+	return fmt.Sprintf("%s 的「%s」从 %s%s %s %s%s（%s）", product, metric, old, unit, verb, now, unit, notified)
+}
+
+// weekCompareLine 把一条对比翻成「上周同日 → 当前（+x%）」。
+// 无基准时写「无对照」，基准为 0 时只给绝对值——与前端卡片同一口径。
+func weekCompareLine(m map[string]interface{}) string {
+	metric := fmt.Sprintf("%v", m["metric_name"])
+	product := fmt.Sprintf("%v", m["product_name"])
+	unit := fmt.Sprintf("%v", m["unit"])
+	if unit == "<nil>" {
+		unit = ""
+	}
+	if code, _ := m["code"].(string); code == "no_baseline" {
+		return fmt.Sprintf("%s 的「%s」当前 %s%s，但上周同日还没有数据，无法对比", product, metric, jsonFloatText(m["current"]), unit)
+	}
+	last := jsonFloatText(m["last_week"])
+	current := jsonFloatText(m["current"])
+	if pct, ok := m["percent"].(float64); ok && last != "-" {
+		sign := "+"
+		if pct < 0 {
+			sign = ""
+		}
+		return fmt.Sprintf("%s 的「%s」%s%s → %s%s（%s%.1f%%）", product, metric, last, unit, current, unit, sign, pct)
+	}
+	// 基准为 0：百分比无意义，只给绝对值。
+	return fmt.Sprintf("%s 的「%s」%s%s → %s%s（基准为 0，不计算百分比）", product, metric, last, unit, current, unit)
+}
+
+// jsonFloatText 把 JSON 数值渲染成好读的字符串；缺失时给 "-" 而不是 "0"，
+// 避免「没读到」被模型转述成「是零」。
+func jsonFloatText(v interface{}) string {
+	switch n := v.(type) {
+	case float64:
+		if n == float64(int64(n)) {
+			return fmt.Sprintf("%d", int64(n))
+		}
+		return fmt.Sprintf("%.2f", n)
+	case int:
+		return fmt.Sprintf("%d", n)
+	default:
+		return "-"
+	}
 }
 
 // metricFocusLines 生成「当前聚焦指标」的上下文：指标元信息、它的提醒、最近几次上报。

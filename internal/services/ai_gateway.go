@@ -50,6 +50,10 @@ type platformClient interface {
 	listRecentEvents(productID uint, limit int) ([]map[string]interface{}, error)
 	getMetricHistory(metricID uint) ([]map[string]interface{}, error)
 	getEvent(eventID uint) (map[string]interface{}, error)
+	// getWorkbenchOverview 读首页聚合（含 today_story 与 week_compare）。
+	// 与其它只读工具同一防线：以用户凭证调 /api，归属由中间件裁决；
+	// 今日战报与上周对比的服务本身只接收「已过滤过的产品 ID」，不接触用户身份。
+	getWorkbenchOverview() (map[string]interface{}, error)
 	createMetric(productID uint, payload map[string]interface{}) (map[string]interface{}, error)
 	updateProduct(productID uint, payload map[string]interface{}) (map[string]interface{}, error)
 	createAlert(metricID uint, payload map[string]interface{}) (map[string]interface{}, error)
@@ -261,6 +265,43 @@ func (g *aiGateway) getEvent(eventID uint) (map[string]interface{}, error) {
 		return nil, err
 	}
 	return out.Event, nil
+}
+
+// getWorkbenchOverview 读首页聚合（GET /api/workbench/overview）。
+//
+// 只取两个字段而不是整块响应：overview 里还有产品列表、渠道健康度、事件统计，
+// 这些已经在其它上下文里有了；给模型多余的字段只会分散它的注意力，
+// 也扩大了「数据里夹带指令」的面。归属仍由 /api 中间件按 JWT 裁决。
+func (g *aiGateway) getWorkbenchOverview() (map[string]interface{}, error) {
+	res, err := g.do(http.MethodGet, "/api/workbench/overview", nil)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Overview struct {
+			TodayStory  json.RawMessage `json:"today_story"`
+			WeekCompare json.RawMessage `json:"week_compare"`
+		} `json:"overview"`
+	}
+	if err := res.decode(&out); err != nil {
+		return nil, err
+	}
+	// 只回填「有值的」字段：老后端还没有 today_story/week_compare 时，
+	// 空字段会让模型误以为「今天什么都没有」，而实际是「接口还没提供」。
+	patch := map[string]interface{}{}
+	if len(out.Overview.TodayStory) > 0 {
+		var story interface{}
+		if json.Unmarshal(out.Overview.TodayStory, &story) == nil && story != nil {
+			patch["today_story"] = story
+		}
+	}
+	if len(out.Overview.WeekCompare) > 0 {
+		var week interface{}
+		if json.Unmarshal(out.Overview.WeekCompare, &week) == nil && week != nil {
+			patch["week_compare"] = week
+		}
+	}
+	return patch, nil
 }
 
 // ---- 写工具 ----

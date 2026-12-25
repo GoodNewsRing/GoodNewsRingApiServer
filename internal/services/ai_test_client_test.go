@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
@@ -200,6 +201,51 @@ func (t *testPlatformClient) getEvent(eventID uint) (map[string]interface{}, err
 	}, nil
 }
 
+// getWorkbenchOverview 桩：按当前用户归属重算战报/周对比，与真实网关语义一致。
+// 真实网关走 /api/workbench/overview（归属由中间件裁决），桩这里复用服务层
+// 的 GetUserProducts，保证「跨用户看不到别人战报」的用例不被桩掩盖。
+func (t *testPlatformClient) getWorkbenchOverview() (map[string]interface{}, error) {
+	productIDs, err := t.ownedProductIDs()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]interface{}{}
+	if story := NewTodayStoryService().BuildTodayStory(productIDs, time.Now()); story != nil {
+		out["today_story"] = asMap(story)
+	}
+	if compare := NewWeeklyCompareService().BuildWeekCompare(productIDs, time.Now()); compare != nil {
+		out["week_compare"] = asMap(compare)
+	}
+	return out, nil
+}
+
+// asMap 把服务层结构体转成与真实接口一致的 map（经一次 JSON 往返，
+// 保证字段名/零值与线上响应同形，避免桩比真实实现"更宽容"）。
+func asMap(v interface{}) map[string]interface{} {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	var out map[string]interface{}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+// ownedProductIDs 当前用户可访问的产品 ID（与 GetUserProducts 同一归属口径）。
+func (t *testPlatformClient) ownedProductIDs() ([]uint, error) {
+	products, err := NewProductService().GetUserProducts(t.user.ID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uint, 0, len(products))
+	for _, p := range products {
+		ids = append(ids, p.ID)
+	}
+	return ids, nil
+}
+
 func (t *testPlatformClient) createMetric(productID uint, payload map[string]interface{}) (map[string]interface{}, error) {
 	if err := t.writableProduct(productID); err != nil {
 		return nil, err
@@ -390,19 +436,19 @@ func (t *testPlatformClient) syncGitHubMetric(metricID uint) (map[string]interfa
 
 func (t *testPlatformClient) applyScenario(key string, payload map[string]interface{}) (map[string]interface{}, error) {
 	req := ScenarioApplyRequest{
-		ProductID:   uintOf(payload["product_id"]),
-		ProductName: stringOf(payload["product_name"]),
-		GithubRepo:  stringOf(payload["github_repo"]),
-		HomepageURL: stringOf(payload["homepage_url"]),
-		Description: stringOf(payload["description"]),
-		MetricName:  stringOf(payload["metric_name"]),
-		MetricUnit:  stringOf(payload["metric_unit"]),
-		NotifyType:  stringOf(payload["notify_type"]),
-		NotifyConfig: stringOf(payload["notify_config"]),
-		NotifyOnlyStars: boolOf(payload["notify_only_stars"]),
-		NotifyChannel:   stringOf(payload["notify_channel"]),
-		SendKey:         stringOf(payload["send_key"]),
-		StarStep:        stringOf(payload["star_step"]),
+		ProductID:            uintOf(payload["product_id"]),
+		ProductName:          stringOf(payload["product_name"]),
+		GithubRepo:           stringOf(payload["github_repo"]),
+		HomepageURL:          stringOf(payload["homepage_url"]),
+		Description:          stringOf(payload["description"]),
+		MetricName:           stringOf(payload["metric_name"]),
+		MetricUnit:           stringOf(payload["metric_unit"]),
+		NotifyType:           stringOf(payload["notify_type"]),
+		NotifyConfig:         stringOf(payload["notify_config"]),
+		NotifyOnlyStars:      boolOf(payload["notify_only_stars"]),
+		NotifyChannel:        stringOf(payload["notify_channel"]),
+		SendKey:              stringOf(payload["send_key"]),
+		StarStep:             stringOf(payload["star_step"]),
 		CooldownMinutesInput: stringOf(payload["cooldown_minutes"]),
 	}
 	result, err := NewScenarioService().ApplyScenario(t.user.ID, t.user.TenantID, key, req)
