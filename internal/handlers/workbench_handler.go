@@ -26,6 +26,7 @@ type WorkbenchHandler struct {
 	notificationService *services.ProductNotificationService
 	recordService       *services.NotificationRecordService
 	storyService        *services.TodayStoryService
+	weekCompareService  *services.WeeklyCompareService
 }
 
 func NewWorkbenchHandler() *WorkbenchHandler {
@@ -37,6 +38,7 @@ func NewWorkbenchHandler() *WorkbenchHandler {
 		notificationService: services.NewProductNotificationService(),
 		recordService:       services.NewNotificationRecordService(),
 		storyService:        services.NewTodayStoryService(),
+		weekCompareService:  services.NewWeeklyCompareService(),
 	}
 }
 
@@ -82,6 +84,9 @@ type WorkbenchOverview struct {
 	// 单独成一个字段（而不是塞进 today_events），因为它是给首页最上方那张
 	// 卡片用的整句叙述，前端拿到 code 后按本地化表渲染，不需要理解统计口径。
 	TodayStory *services.TodayStory `json:"today_story"`
+	// WeekCompare 今日数值与上周同日收盘值的对比：战报只说「发生了什么」，
+	// 这张卡片回答「这算好还是不好」。没有基准时返回 no_baseline，绝不编出 0%。
+	WeekCompare *services.WeekCompare `json:"week_compare"`
 }
 
 // WorkbenchProduct 是桌面卡片用的产品摘要。
@@ -229,6 +234,7 @@ func (h *WorkbenchHandler) GetOverview(c *gin.Context) {
 		productIDs = append(productIDs, p.ID)
 	}
 	out.TodayStory = h.storyService.BuildTodayStory(productIDs, time.Now())
+	out.WeekCompare = h.weekCompareService.BuildWeekCompare(productIDs, time.Now())
 
 	c.JSON(http.StatusOK, gin.H{"overview": out})
 }
