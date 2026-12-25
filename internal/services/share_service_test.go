@@ -169,3 +169,93 @@ func TestShareURL(t *testing.T) {
 		t.Fatalf("unexpected share url: %q", got)
 	}
 }
+
+// 分享页的时间维度：近 30 天按天聚合的走势点。
+//   - 有历史：一天一个点、升序、当天取最后一条上报值（与卡片大数字同口径）；
+//   - 无历史：空数组而不是 nil（前端按 length 判断画不画线）。
+func TestSharePointsAscendingPerDayLastValue(t *testing.T) {
+	db, productID, metricID := shareSetup(t)
+	now := time.Now()
+
+	// 用本地零点切日，避免「now-3d-6h」跨到前一天（凌晨跑测试时会错位）。
+	nowLocal := now.In(time.Local)
+	todayStart := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, nowLocal.Location())
+	dayOf := func(n int) time.Time { return todayStart.AddDate(0, 0, -n) }
+
+	// 三天前同一天报两次：凌晨 700、白天 820 —— 该天应取 820。
+	db.Create(&models.MetricReport{MetricID: metricID, ProductID: productID, UserID: 1, Value: 700, CreatedAt: dayOf(3)})
+	db.Create(&models.MetricReport{MetricID: metricID, ProductID: productID, UserID: 1, Value: 820, CreatedAt: dayOf(3).Add(9 * time.Hour)})
+	// 两天前：900；今天：1,000。
+	db.Create(&models.MetricReport{MetricID: metricID, ProductID: productID, UserID: 1, Value: 900, CreatedAt: dayOf(2)})
+	db.Create(&models.MetricReport{MetricID: metricID, ProductID: productID, UserID: 1, Value: 1000, Change: 100, CreatedAt: now})
+
+	snap, err := NewShareServiceWithDB(db).BuildSnapshot(productID)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	m := snap.Metrics[0]
+	if m.Points == nil {
+		t.Fatal("points 不能是 nil：前端按 length 判断是否画线")
+	}
+	if len(m.Points) != 3 {
+		t.Fatalf("points len = %d, want 3 天：%+v", len(m.Points), m.Points)
+	}
+	want := []float64{820, 900, 1000}
+	for i, p := range m.Points {
+		if p.Value != want[i] {
+			t.Fatalf("points[%d].value = %v, want %v（当天取最后一条、按日期升序）", i, p.Value, want[i])
+		}
+		if p.Date == "" {
+			t.Fatalf("points[%d] 缺 date", i)
+		}
+	}
+	// 日期必须是升序的 yyyy-mm-dd。
+	for i := 1; i < len(m.Points); i++ {
+		if m.Points[i-1].Date >= m.Points[i].Date {
+			t.Fatalf("points 日期未升序：%s 之后是 %s", m.Points[i-1].Date, m.Points[i].Date)
+		}
+	}
+	// 曲线右端必须等于卡片上的大数字，否则分享页自相矛盾。
+	last := m.Points[len(m.Points)-1].Value
+	if last != m.Value {
+		t.Fatalf("曲线最后一点 %v 与卡片主值 %v 不一致", last, m.Value)
+	}
+}
+
+func TestSharePointsExcludeOlderThanWindow(t *testing.T) {
+	db, productID, metricID := shareSetup(t)
+	now := time.Now()
+	// 40 天前：窗口之外。
+	db.Create(&models.MetricReport{MetricID: metricID, ProductID: productID, UserID: 1, Value: 100, CreatedAt: now.AddDate(0, 0, -40)})
+	db.Create(&models.MetricReport{MetricID: metricID, ProductID: productID, UserID: 1, Value: 500, CreatedAt: now.AddDate(0, 0, -29)})
+	db.Create(&models.MetricReport{MetricID: metricID, ProductID: productID, UserID: 1, Value: 600, CreatedAt: now})
+
+	snap, err := NewShareServiceWithDB(db).BuildSnapshot(productID)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	points := snap.Metrics[0].Points
+	if len(points) != 2 {
+		t.Fatalf("30 天窗口应只有 2 个点，实际 %d：%+v", len(points), points)
+	}
+	if points[0].Value != 500 || points[1].Value != 600 {
+		t.Fatalf("unexpected points: %+v", points)
+	}
+}
+
+func TestSharePointsEmptyWhenNoReports(t *testing.T) {
+	db, productID, _ := shareSetup(t)
+	// shareSetup 的指标从没上报过。
+
+	snap, err := NewShareServiceWithDB(db).BuildSnapshot(productID)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	m := snap.Metrics[0]
+	if m.Points == nil {
+		t.Fatal("没有历史时必须返回空数组而不是 nil")
+	}
+	if len(m.Points) != 0 {
+		t.Fatalf("没有历史时不该有走势点：%+v", m.Points)
+	}
+}

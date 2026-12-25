@@ -26,6 +26,13 @@ import (
 	"gorm.io/gorm"
 )
 
+// SharePoint 是指标走势上的一个点：某一天的收盘值（当天最后一条上报）。
+type SharePoint struct {
+	// Date 是本地时区的 yyyy-mm-dd，前端直接当 x 轴标签用，不需要再做时区换算。
+	Date  string  `json:"date"`
+	Value float64 `json:"value"`
+}
+
 // ShareMetric 分享页上的单个指标卡片。
 type ShareMetric struct {
 	Name   string  `json:"name"`
@@ -39,6 +46,10 @@ type ShareMetric struct {
 	ProgressPercent float64  `json:"progress_percent,omitempty"`
 	Remaining       float64  `json:"remaining,omitempty"`
 	UpdatedAt       *string  `json:"updated_at,omitempty"`
+	// Points 是近 30 天按天聚合的走势点（按日期升序，最多 30 个）。
+	// 分享页的价值在于「在涨还是在跌」，一句话结论之外还得给出一条线。
+	// 少于 2 个点时前端不画线——一个点连不成趋势，那是误导。
+	Points []SharePoint `json:"points"`
 }
 
 // ShareMilestone 今日跨过的里程碑。
@@ -151,11 +162,66 @@ func (s *ShareService) BuildSnapshot(productID uint) (*ShareSnapshot, error) {
 				card.Remaining = 0
 			}
 		}
+		card.Points = s.dailyPoints(m.ID, 30)
 		snap.Metrics = append(snap.Metrics, card)
 	}
 
 	snap.TodayMilestones = s.todayMilestones(productID)
 	return snap, nil
+}
+
+// dailyPoints 取某指标近 days 天每天「收盘值」组成的走势点。
+//
+// 为什么按天聚合而不是把每条报告都推给前端：
+//  1. 分享页要的是「这几天在涨还是跌」，一天一个点已经足够表达趋势；
+//  2. 一天之内的多次上报画出来只是噪声，还会把别人的页脚顶到第二屏；
+//  3. 点数可控（≤days），前端原生 SVG 画线不需要分页或抽稀。
+//
+// 每天取「当天最后一条上报的值」，与卡片主数字（最新一条）采用同一口径，
+// 曲线右端因此一定与卡片上的大数字对得上——对不上是分享页最伤信任的 bug。
+func (s *ShareService) dailyPoints(metricID uint, days int) []SharePoint {
+	db := s.dbOrGlobal()
+	if db == nil {
+		return []SharePoint{}
+	}
+
+	now := time.Now()
+	nowLocal := now.In(time.Local)
+	todayStart := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, nowLocal.Location())
+	windowStart := todayStart.AddDate(0, 0, -(days - 1))
+
+	// 上限是防御性的：正常量的指标远到不了，异常刷数据的指标也不能拖垮分享页。
+	const maxReportRows = 5000
+	var reports []models.MetricReport
+	if err := db.Select("id", "metric_id", "value", "created_at").
+		Where("metric_id = ? AND created_at >= ?", metricID, windowStart).
+		Order("created_at DESC, id DESC").Limit(maxReportRows).
+		Find(&reports).Error; err != nil {
+		return []SharePoint{}
+	}
+
+	dates := make([]string, 0, days)
+	bydate := make(map[string]SharePoint, days)
+	// 倒序遍历：每个日期第一次遇见的即当天最后一条（查询已按时间倒序）。
+	for _, r := range reports {
+		day := r.CreatedAt.In(time.Local)
+		key := day.Format("2006-01-02")
+		if _, ok := bydate[key]; ok {
+			continue
+		}
+		bydate[key] = SharePoint{Date: key, Value: r.Value}
+		dates = append(dates, key)
+	}
+
+	// 查询是倒序的，收集到的日期也是倒序；反转成时间升序。
+	points := make([]SharePoint, 0, len(dates))
+	for i := len(dates) - 1; i >= 0; i-- {
+		points = append(points, bydate[dates[i]])
+	}
+	if len(points) > days {
+		points = points[len(points)-days:]
+	}
+	return points
 }
 
 // todayMilestones 取今日事件里「被判定为里程碑」的那些。
