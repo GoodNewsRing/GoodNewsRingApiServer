@@ -41,6 +41,10 @@ type HealthIssue struct {
 	ProductName string `json:"product_name,omitempty"`
 	MetricID    uint   `json:"metric_id,omitempty"`
 	MetricName  string `json:"metric_name,omitempty"`
+	// AlertID / AlertName 只在提醒级问题（zero_cooldown）上填：
+	// 用户要知道「是哪一条提醒」才改得动，建议与进阶清单都要说清提醒名。
+	AlertID   uint   `json:"alert_id,omitempty"`
+	AlertName string `json:"alert_name,omitempty"`
 	// FixPath 是前端可直接跳转的修复入口（相对路径）。
 	FixPath string `json:"fix_path,omitempty"`
 }
@@ -96,6 +100,7 @@ func (s *HealthCheckService) CheckProduct(productID, userID uint) (*HealthReport
 					Message:   fmt.Sprintf("「%s」的提醒「%s」没有静默期，高频同步下会反复响", m.Name, a.Name),
 					ProductID: product.ID, ProductName: product.Name,
 					MetricID: m.ID, MetricName: m.Name,
+					AlertID: a.ID, AlertName: a.Name,
 					FixPath: fmt.Sprintf("/products/%d/metrics/%d/alerts/%d/edit", product.ID, m.ID, a.ID),
 				})
 			}

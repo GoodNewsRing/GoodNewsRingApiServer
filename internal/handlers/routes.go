@@ -59,6 +59,7 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 	adminHandler := NewAdminHandler()
 	scheduledTaskHandler := NewScheduledTaskHandler()
 	productNotificationHandler := NewProductNotificationHandler()
+	digestHandler := NewDigestHandler()
 	notificationRecordHandler := NewNotificationRecordHandler()
 	productDashboardUserSettingsHandler := NewProductDashboardUserSettingsHandler()
 	configHandler := NewConfigHandler()
@@ -73,6 +74,7 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 	dryRunHandler := NewDryRunHandler()
 	healthCheckHandler := NewHealthCheckHandler()
 	onboardingHandler := NewOnboardingHandler()
+	advanceChecklistHandler := NewAdvanceChecklistHandler()
 	adviceHandler := NewAdviceHandler()
 
 	// AI 配额实例必须挂在 SetupRoutes 之外的生命周期上：每条路由闭包共享同一个
@@ -170,6 +172,8 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		authenticated.GET("/products/:id/notifications", middleware.RequireProductAccess(), productNotificationHandler.GetProductNotifications)
 		// 每日摘要预览：开启前先看到「昨天的摘要长什么样」，不发送。
 		authenticated.GET("/products/:id/digest/preview", middleware.RequireProductAccess(), productNotificationHandler.PreviewDigest)
+		// 一键开启日报：建议卡 digest_off 行点一下就调这里（幂等，默认 09:00）。
+		authenticated.POST("/products/:id/digest/enable", middleware.RequireProductAccess(), digestHandler.EnableDigest)
 		authenticated.POST("/products/:id/notifications", middleware.RequireProductAccess(), productNotificationHandler.CreateNotification)
 		authenticated.GET("/notifications/:id", middleware.RequireNotificationAccess(), productNotificationHandler.GetNotificationByID)
 		authenticated.PUT("/notifications/:id", middleware.RequireNotificationAccess(), productNotificationHandler.UpdateNotification)
@@ -277,6 +281,8 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 
 		// 新手上手检查表：首页展示「还差几步才能听到第一声锣」（只读，按 JWT 用户归属）。
 		authenticated.GET("/onboarding/checklist", onboardingHandler.GetChecklist)
+		// 进阶清单：响过之后怎么让提醒更聪明（静默期/里程碑档位/目标值/多指标对比）。
+		authenticated.GET("/onboarding/advanced", advanceChecklistHandler.GetChecklist)
 
 		// 每日可执行建议：把体检 / 检查表 / 动量合成「今天先做这几件事」（只读，按 JWT 用户归属）。
 		authenticated.GET("/advice/today", adviceHandler.GetToday)

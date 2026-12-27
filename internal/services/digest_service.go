@@ -301,6 +301,62 @@ func formatDigestNumber(v float64) string {
 	return fmt.Sprintf("%.2f", v)
 }
 
+// DefaultDigestTime 是「一键开启日报」的默认时刻：早上九点，用户上班打开电脑时
+// 第一条消息就是昨天的结论。与前端 i18n 的「每天 09:00」共用同一个值。
+const DefaultDigestTime = "09:00"
+
+// DigestEnableResult 是一次「一键开启日报」的结果。
+type DigestEnableResult struct {
+	ProductID uint `json:"product_id"`
+	// Enabled 本次真正打开摘要的渠道数（幂等：已经开着的不会重复算）。
+	Enabled int `json:"enabled"`
+	// AlreadyOn 上次就已经开着摘要的渠道数：两者都为 0 说明这个产品没有可用渠道。
+	AlreadyOn int `json:"already_on"`
+	// DigestTime 打开后的每日发送时刻（HH:MM）。
+	DigestTime string `json:"digest_time"`
+}
+
+// EnableDigest 把该产品**所有启用中的通知渠道**打开每日摘要，统一到默认时刻。
+//
+// 为什么是「所有启用渠道」而不是让用户逐个挑：日报的价值在于「一定会收到」。
+// 只发一个渠道，那条渠道坏了就又没声音了；多开几条只是多一份副本，
+// 而用户随时可以在渠道设置里单独关掉。
+//
+// 幂等：已经开着的渠道不改时间（用户自己调过的 08:30 不该被一键操作覆盖为 09:00）。
+// 没有可用渠道时返回 enabled=0/already_on=0，由调用方提示「先配渠道」。
+func (s *DigestService) EnableDigest(productID uint, now time.Time) (*DigestEnableResult, error) {
+	if productID == 0 {
+		return nil, fmt.Errorf("缺少 product_id")
+	}
+	var product models.Product
+	if err := database.DB.First(&product, productID).Error; err != nil {
+		return nil, fmt.Errorf("产品不存在")
+	}
+	res := &DigestEnableResult{ProductID: product.ID, DigestTime: DefaultDigestTime}
+
+	var channels []models.ProductNotification
+	if err := database.DB.Where("product_id = ? AND enabled = ?", product.ID, true).
+		Find(&channels).Error; err != nil {
+		return nil, err
+	}
+	for _, ch := range channels {
+		if ch.DigestEnabled && ch.DigestTime != "" {
+			res.AlreadyOn++
+			continue
+		}
+		updates := map[string]interface{}{
+			"digest_enabled": true,
+			"digest_time":    DefaultDigestTime,
+		}
+		if err := database.DB.Model(&models.ProductNotification{}).
+			Where("id = ?", ch.ID).Updates(updates).Error; err != nil {
+			return nil, fmt.Errorf("开启渠道 %d 的日报失败: %v", ch.ID, err)
+		}
+		res.Enabled++
+	}
+	return res, nil
+}
+
 // SendDigestForProduct 生成并发送摘要到该产品的所有 DigestEnabled 渠道。
 //
 // 每条发送都走正式 SendNotification 并落通知记录，因此摘要的到达情况也能在

@@ -840,12 +840,18 @@ func adviceLines(raw interface{}) []string {
 	case AdviceNoProducts:
 		return []string{"今日建议（后端实时计算）：", "  - 该用户还没有任何产品，今天没有可执行建议；如需接入，可按用户要求创建产品/指标。"}
 	case AdviceAllClear:
+		// 结论行可能是 all_clear（没有要修的问题）或 all_configured（进阶四步也做完了）。
+		// 一律交给 AdviceSentence 渲染：AI 上下文、日报、首页必须说同一句话，
+		// 这里不能再自己拼一份「差不多」的中文。
 		if items, _ := a["advices"].([]interface{}); len(items) > 0 {
 			if item, _ := items[0].(map[string]interface{}); item != nil {
-				if params, _ := item["params"].(map[string]interface{}); params != nil {
-					return []string{"今日建议（后端实时计算）：",
-						fmt.Sprintf("  - 体检了 %s 个产品，该配的都配好了，今天没有需要动手的事。",
-							jsonFloatText(params["products"]))}
+				advice := Advice{
+					Code:      aiJSONString(item["code"]),
+					TitleCode: aiJSONString(item["title_code"]),
+					Params:    aiJSONMap(item["params"]),
+				}
+				if sentence := AdviceSentence(advice); sentence != "" {
+					return []string{"今日建议（后端实时计算）：", "  - " + sentence + "。"}
 				}
 			}
 		}

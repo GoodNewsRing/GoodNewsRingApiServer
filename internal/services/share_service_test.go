@@ -259,3 +259,139 @@ func TestSharePointsEmptyWhenNoReports(t *testing.T) {
 		t.Fatalf("没有历史时不该有走势点：%+v", m.Points)
 	}
 }
+
+// ---------- 和上周同日比（T2） ----------
+
+// shareLocalDayStart 返回今天本地零点的 dayOffset 天前那一刻（测试构造上报时间用）。
+// 不能直接 now.AddDate(0,0,-n)：凌晨跑测试时会落进前一天，「上周同日」就对不上了。
+func shareLocalDayStart(dayOffset int) time.Time {
+	now := time.Now()
+	nowLocal := now.In(time.Local)
+	todayStart := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, nowLocal.Location())
+	return todayStart.AddDate(0, 0, -dayOffset)
+}
+
+// 有基准：上周同日收盘值 → 当前值给出百分比，汇总落在 all_up。
+func TestShareWeekCompareWithBaseline(t *testing.T) {
+	db, productID, metricID := shareSetup(t)
+	// 上周同日（-7 天）当天报两次：早上 500、傍晚 800 —— 应取当天收盘值 800。
+	db.Create(&models.MetricReport{MetricID: metricID, ProductID: productID, UserID: 1, Value: 500, CreatedAt: shareLocalDayStart(7).Add(9 * time.Hour)})
+	db.Create(&models.MetricReport{MetricID: metricID, ProductID: productID, UserID: 1, Value: 800, CreatedAt: shareLocalDayStart(7).Add(20 * time.Hour)})
+	// 上周同日前一天的值不能影响「同日」口径。
+	db.Create(&models.MetricReport{MetricID: metricID, ProductID: productID, UserID: 1, Value: 100, CreatedAt: shareLocalDayStart(8).Add(12 * time.Hour)})
+	// 当前最新值 1000。
+	db.Create(&models.MetricReport{MetricID: metricID, ProductID: productID, UserID: 1, Value: 1000, Change: 200})
+
+	snap, err := NewShareServiceWithDB(db).BuildSnapshot(productID)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	wc := snap.Metrics[0].WeekCompare
+	if wc == nil {
+		t.Fatal("week_compare 不能是 nil：前端要区分「没基准」与「涨跌」")
+	}
+	if !wc.HasBaseline {
+		t.Fatalf("上周同日有数据时必须 HasBaseline=true：%+v", wc)
+	}
+	if wc.LastWeek != 800 {
+		t.Fatalf("last_week 应取上周同日收盘值 800，实际 %v", wc.LastWeek)
+	}
+	if wc.Current != 1000 {
+		t.Fatalf("current = %v, want 1000", wc.Current)
+	}
+	if wc.Percent == nil {
+		t.Fatal("有基准且非 0 时必须给出 percent")
+	}
+	if got := *wc.Percent; got < 24.9 || got > 25.1 {
+		t.Fatalf("800 → 1000 应为 +25%%，实际 %v", got)
+	}
+	if snap.Summary.Code != ShareSummaryAllUp {
+		t.Fatalf("summary.code = %q, want %q：%+v", snap.Summary.Code, ShareSummaryAllUp, snap.Summary)
+	}
+	if snap.Summary.Params["up"] != 1 {
+		t.Fatalf("summary.params.up = %v, want 1", snap.Summary.Params["up"])
+	}
+}
+
+// 无基准：上周同日没有上报 → has_baseline=false、percent=nil，绝不写 0%。
+func TestShareWeekCompareNoBaseline(t *testing.T) {
+	db, productID, metricID := shareSetup(t)
+	// 只有本周的数据，上周同日为空。
+	db.Create(&models.MetricReport{MetricID: metricID, ProductID: productID, UserID: 1, Value: 1200, Change: 100})
+
+	snap, err := NewShareServiceWithDB(db).BuildSnapshot(productID)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	wc := snap.Metrics[0].WeekCompare
+	if wc == nil {
+		t.Fatal("week_compare 不能是 nil（前端据 has_baseline 决定文案）")
+	}
+	if wc.HasBaseline {
+		t.Fatalf("上周同日无数据时 HasBaseline 必须 false：%+v", wc)
+	}
+	if wc.Percent != nil {
+		t.Fatalf("无基准时 percent 必须 nil（不能写 0%%），实际 %v", *wc.Percent)
+	}
+	if wc.Current != 1200 {
+		t.Fatalf("current = %v, want 1200（当前值仍要给，卡片主数字不依赖基准）", wc.Current)
+	}
+	if snap.Summary.Code != ShareSummaryNoBaseline {
+		t.Fatalf("summary.code = %q, want %q", snap.Summary.Code, ShareSummaryNoBaseline)
+	}
+}
+
+// 上周同日为 0：有基准但除不了 → has_baseline=true、percent=nil（不是 +Inf 也不是 0）。
+func TestShareWeekCompareZeroBaseline(t *testing.T) {
+	db, productID, metricID := shareSetup(t)
+	db.Create(&models.MetricReport{MetricID: metricID, ProductID: productID, UserID: 1, Value: 0, CreatedAt: shareLocalDayStart(7).Add(10 * time.Hour)})
+	db.Create(&models.MetricReport{MetricID: metricID, ProductID: productID, UserID: 1, Value: 30, Change: 30})
+
+	snap, err := NewShareServiceWithDB(db).BuildSnapshot(productID)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	wc := snap.Metrics[0].WeekCompare
+	if wc == nil || !wc.HasBaseline {
+		t.Fatalf("上周同日有上报（值 0）时仍算有基准：%+v", wc)
+	}
+	if wc.LastWeek != 0 {
+		t.Fatalf("last_week = %v, want 0", wc.LastWeek)
+	}
+	if wc.Percent != nil {
+		t.Fatalf("基准为 0 时 percent 必须 nil（除不了，不能编一个 0%% 或 +Inf），实际 %v", *wc.Percent)
+	}
+	// 这种指标不能投票：汇总只能落到 no_baseline，而不是 all_up。
+	if snap.Summary.Code != ShareSummaryNoBaseline {
+		t.Fatalf("summary.code = %q, want %q：基准不可用的指标不能参与「在变好」的结论",
+			snap.Summary.Code, ShareSummaryNoBaseline)
+	}
+}
+
+// 有升有降：summary 必须是 mixed，并带上 up/down 计数。
+func TestShareSummaryMixed(t *testing.T) {
+	db, productID, metricID := shareSetup(t)
+	second := models.Metric{ProductID: productID, Name: "退款率", Unit: "%", Type: "custom", Enabled: true}
+	if err := db.Create(&second).Error; err != nil {
+		t.Fatalf("create second metric: %v", err)
+	}
+
+	db.Create(&models.MetricReport{MetricID: metricID, ProductID: productID, UserID: 1, Value: 800, CreatedAt: shareLocalDayStart(7).Add(10 * time.Hour)})
+	db.Create(&models.MetricReport{MetricID: metricID, ProductID: productID, UserID: 1, Value: 1000, Change: 200})
+	db.Create(&models.MetricReport{MetricID: second.ID, ProductID: productID, UserID: 1, Value: 40, CreatedAt: shareLocalDayStart(7).Add(10 * time.Hour)})
+	db.Create(&models.MetricReport{MetricID: second.ID, ProductID: productID, UserID: 1, Value: 32, Change: -8})
+
+	snap, err := NewShareServiceWithDB(db).BuildSnapshot(productID)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if snap.Summary.Code != ShareSummaryMixed {
+		t.Fatalf("summary.code = %q, want %q：%+v", snap.Summary.Code, ShareSummaryMixed, snap.Summary)
+	}
+	if snap.Summary.Params["up"] != 1 || snap.Summary.Params["down"] != 1 {
+		t.Fatalf("summary.params 应含 up=1/down=1：%+v", snap.Summary.Params)
+	}
+	if snap.Summary.Params["metrics"] != 2 {
+		t.Fatalf("summary.params.metrics = %v, want 2", snap.Summary.Params["metrics"])
+	}
+}

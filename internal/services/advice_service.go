@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 	"gorm.io/gorm"
 )
 
@@ -53,7 +54,21 @@ const (
 	AdviceTargetOffTrack = "target_off_track"
 	// AdviceAllClear 没有可做的问题。
 	AdviceAllClearCode = "all_clear"
+	// AdviceDigestOff 有可用渠道但没开每日摘要：留存锚点等于没接。
+	// 日报是唯一「用户什么都不用点也会收到」的入口，关着就意味着没有回访理由。
+	AdviceDigestOff = "digest_off"
+	// AdviceAllConfigured 全部配好（含进阶清单四步）的正面结论。
+	// 与 all_clear 的区别：all_clear 是「今天没有要修的问题」，all_configured 是
+	// 「连长期价值那几件事也做完了」——值得给用户看一眼，而不是一条「没事」。
+	AdviceAllConfigured = "all_configured"
+	// AdviceZeroCooldown 直接复用体检的机器码（见上面「体检来源的建议复用机器码」约定）：
+	// 零静默期提醒以前被 adviceFromHealthIssue 的 default 分支丢弃，现在接回建议层。
+	AdviceZeroCooldown = HealthZeroCooldown
 )
+
+// AdviceActionEnableDigest 是建议行上的一次性动作：点一下就把该产品所有启用渠道
+// 打开每日摘要（默认 09:00）。前端据此直接调开启接口，而不是让用户再进设置页点一遍。
+const AdviceActionEnableDigest = "enable_digest"
 
 // AdvicePriority 是建议的优先级（越小越靠前，1 最高）。
 //
@@ -65,6 +80,12 @@ const (
 	advicePriorityOnboarding = 2
 	advicePriorityMomentum   = 3
 	advicePriorityMilestone  = 4
+	// advicePriorityDigest 比上手步骤低一档：日报是「让已配好的东西每天回来」，
+	// 不排在「还差一步才能响」前面，但要比纯预测类建议更早——它决定用户明天还会不会来。
+	advicePriorityDigest = 3
+	// advicePriorityAdvanced 是「响过之后还能更好」的进阶项（静默期等）：
+	// 它既不会让提醒漏响，也不影响今天的数据结论，排在上手/日报之后、预测类之前。
+	advicePriorityAdvanced = 4
 )
 
 // adviceLimit 建议卡最多展示的条目数：超过 5 条就不再是「今天做什么」，而是一份报表。
@@ -85,6 +106,9 @@ type Advice struct {
 	Params map[string]interface{} `json:"params"`
 	// Path 是直达入口（相对路径）。每条建议都必须能点进去，没路径的建议不给。
 	Path string `json:"path"`
+	// Action 是行内一次性动作（目前只有 enable_digest）：前端点一下直接调接口，
+	// 不必把用户送回设置页。为空表示只能靠 Path 跳转。
+	Action string `json:"action,omitempty"`
 	// Priority 数值，越小越靠前。
 	Priority    int    `json:"priority"`
 	ProductID   uint   `json:"product_id,omitempty"`
@@ -107,11 +131,12 @@ type AdviceToday struct {
 
 // AdviceService 组装每日建议。
 type AdviceService struct {
-	db       *gorm.DB
-	product  *ProductService
-	health   *HealthCheckService
-	onboard  *OnboardingService
-	momentum *MomentumService
+	db          *gorm.DB
+	product     *ProductService
+	health      *HealthCheckService
+	onboard     *OnboardingService
+	momentum    *MomentumService
+	advanceList *AdvanceChecklistService
 }
 
 func NewAdviceService() *AdviceService {
@@ -123,11 +148,12 @@ func NewAdviceServiceWithDB(db *gorm.DB) *AdviceService {
 		db = database.DB
 	}
 	return &AdviceService{
-		db:       db,
-		product:  NewProductService(),
-		health:   NewHealthCheckService(),
-		onboard:  NewOnboardingService(),
-		momentum: NewMomentumServiceWithDB(db),
+		db:          db,
+		product:     NewProductService(),
+		health:      NewHealthCheckService(),
+		onboard:     NewOnboardingService(),
+		momentum:    NewMomentumServiceWithDB(db),
+		advanceList: NewAdvanceChecklistServiceWithDB(db),
 	}
 }
 
@@ -161,9 +187,11 @@ func (s *AdviceService) BuildToday(userID uint, now time.Time) *AdviceToday {
 
 	collected := make([]Advice, 0, 8)
 
-	// 1) 体检：渠道故障、没有提醒、长期无数据。只取 warn/info 级别的具体问题，
-	//    其余（例如 zero_cooldown）与「今天该做什么」无关，不硬塞。
+	// 1) 体检：渠道故障、没有提醒、长期无数据、零静默期提醒。体检只算一次，
+	//    结果同时交给第 5 步的进阶清单复用（静默期那一步的事实就来自这份报告）。
+	var healthReport *HealthReport
 	if report, err := s.health.CheckUser(userID); err == nil && report != nil {
+		healthReport = report
 		for _, issue := range report.Issues {
 			if a, ok := adviceFromHealthIssue(issue); ok {
 				collected = append(collected, a)
@@ -197,12 +225,31 @@ func (s *AdviceService) BuildToday(userID uint, now time.Time) *AdviceToday {
 		}
 	}
 
+	// 4) 每日摘要没开：有启用渠道却一条摘要都没开，等于没有「每天自己找上门」的入口。
+	collected = append(collected, s.digestOffAdvices(productIDs)...)
+
+	// 5) 进阶清单：静默期以外的三步（里程碑档位/目标值/多指标对比卡）不属于「会漏响」，
+	//    但如果连这些也没做，说明用户还没用上长期价值那部分——只报当前那一件，
+	//    与上手检查表同一口径（一次只催一件事）。
+	//    静默期那一步不在这里重复报：它已经由第 1 步的 zero_cooldown 建议覆盖。
+	advanceList := s.advanceList.BuildWithReport(userID, now, healthReport)
+	if advanceList != nil && advanceList.Code == AdvanceChecklistHasNext &&
+		advanceList.NextStep != "" && advanceList.NextPath != "" &&
+		advanceList.NextStep != AdvanceStepCooldown {
+		collected = append(collected, adviceFromAdvanceStep(advanceList, len(products)))
+	}
+
 	if len(collected) == 0 {
 		// 检查了、没有可做的问题：给正面结论。产品数让「检查了几个」也有个依据。
+		// 进阶清单也走完时升级成 all_configured——这不是「没事」，是「都做完了」。
+		code := AdviceAllClearCode
+		if advanceList != nil && advanceList.Code == AdvanceChecklistAllConfigured {
+			code = AdviceAllConfigured
+		}
 		out.Code = AdviceAllClear
 		out.Advices = []Advice{{
-			Code:      AdviceAllClearCode,
-			TitleCode: AdviceAllClearCode,
+			Code:      code,
+			TitleCode: code,
 			Params:    map[string]interface{}{"products": len(products)},
 			// all_clear 不需要点击：Path 留空，前端据此渲染成不可点的结论行。
 			Path:     "",
@@ -224,6 +271,62 @@ func (s *AdviceService) BuildToday(userID uint, now time.Time) *AdviceToday {
 	return out
 }
 
+// digestOffAdvices 给出「日报没开」的建议，每个产品最多一条。
+//
+// 判定口径（三条都必须成立，否则不出建议）：
+//  1. 该产品有**启用的通知渠道**——没有渠道的，先说「配渠道」（体检会报
+//     no_notifications，这里再报一遍只是噪音）；
+//  2. 该产品**没有任何一条**渠道打开 digest_enabled——已经开了一条就不催，
+//     同一份摘要发两次只会让人觉得吵；
+//  3. 默认时间由 EnableDigest 统一给（09:00），建议里带上「每天几点」，让用户
+//     点之前就知道它会什么时候出现。
+//
+// 与其余建议不同，这条带 Action：前端点一下直接开启，不必再去通知设置页找开关。
+func (s *AdviceService) digestOffAdvices(productIDs []uint) []Advice {
+	if len(productIDs) == 0 {
+		return nil
+	}
+	var channels []models.ProductNotification
+	if err := s.dbOrGlobal().Where("product_id IN ? AND enabled = ?", productIDs, true).
+		Find(&channels).Error; err != nil {
+		// 读失败不阻断其它建议：日报建议是增强项。
+		return nil
+	}
+	enabledChannels := map[uint]int{}
+	digestOn := map[uint]bool{}
+	for _, ch := range channels {
+		enabledChannels[ch.ProductID]++
+		if ch.DigestEnabled && ch.DigestTime != "" {
+			digestOn[ch.ProductID] = true
+		}
+	}
+	var products []models.Product
+	if err := s.dbOrGlobal().Select("id", "name").Where("id IN ?", productIDs).Find(&products).Error; err != nil {
+		return nil
+	}
+	out := make([]Advice, 0, len(products))
+	for _, p := range products {
+		if enabledChannels[p.ID] == 0 || digestOn[p.ID] {
+			continue
+		}
+		out = append(out, Advice{
+			Code:      AdviceDigestOff,
+			TitleCode: AdviceDigestOff,
+			Params: map[string]interface{}{
+				"product_name": p.Name,
+				"channels":     enabledChannels[p.ID],
+				"digest_time":  DefaultDigestTime,
+			},
+			Path:        fmt.Sprintf("/products/%d/notifications", p.ID),
+			Action:      AdviceActionEnableDigest,
+			Priority:    advicePriorityDigest,
+			ProductID:   p.ID,
+			ProductName: p.Name,
+		})
+	}
+	return out
+}
+
 // adviceFromHealthIssue 把体检问题翻译成建议。只翻译「今天能动手改」的几类。
 func adviceFromHealthIssue(issue HealthIssue) (Advice, bool) {
 	params := map[string]interface{}{}
@@ -232,6 +335,9 @@ func adviceFromHealthIssue(issue HealthIssue) (Advice, bool) {
 	}
 	if issue.MetricName != "" {
 		params["metric_name"] = issue.MetricName
+	}
+	if issue.AlertName != "" {
+		params["alert_name"] = issue.AlertName
 	}
 	if issue.Level != "" {
 		params["level"] = issue.Level
@@ -245,9 +351,13 @@ func adviceFromHealthIssue(issue HealthIssue) (Advice, bool) {
 		priority = advicePriorityChannel
 	case HealthStaleMetric:
 		priority = advicePriorityOnboarding
+	case HealthZeroCooldown:
+		// 以前这一条被丢弃（「与今天做什么无关」）。但它是**最容易被忽略且代价最高**的
+		// 配置问题：零静默期的高频提醒会在几小时内把人吵到直接关掉提醒，此后整个产品
+		// 对他失效。所以接回建议层，排在进阶档（会漏响的问题之后，纯预测之前）。
+		priority = advicePriorityAdvanced
 	default:
-		// 其它体检项（zero_cooldown / no_notifications）不进入每日建议：
-		// 它们要么与「今天做什么」无关，要么属于「一并配置」而不是「今天就改」。
+		// 其它体检项（no_notifications）不进入每日建议：属于「一并配置」而不是「今天就改」。
 		return Advice{}, false
 	}
 	if issue.FixPath == "" {
@@ -265,6 +375,26 @@ func adviceFromHealthIssue(issue HealthIssue) (Advice, bool) {
 		MetricID:    issue.MetricID,
 		MetricName:  issue.MetricName,
 	}, true
+}
+
+// adviceFromAdvanceStep 把进阶清单的下一步翻译成建议。
+//
+// 静默期那一步不在这里：它已经由体检 zero_cooldown 的 advice 覆盖（同一份事实只说一次）。
+func adviceFromAdvanceStep(cl *AdvanceChecklist, productCount int) Advice {
+	params := map[string]interface{}{}
+	for k, v := range cl.NextParams {
+		params[k] = v
+	}
+	if _, ok := params["products"]; !ok {
+		params["products"] = productCount
+	}
+	return Advice{
+		Code:      cl.NextStep,
+		TitleCode: cl.NextStep,
+		Params:    params,
+		Path:      cl.NextPath,
+		Priority:  advicePriorityAdvanced,
+	}
 }
 
 // adviceFromMomentum 把动量结论翻译成建议。只有「真的需要动作」的才翻译。
@@ -418,6 +548,19 @@ func AdviceSentence(a Advice) string {
 			metric, formatDigestNumber(num("target")), formatDigestNumber(num("remaining")), unit)
 	case AdviceAllClearCode:
 		return fmt.Sprintf("检查了 %d 个产品，今天该配的都配好了，没有需要动手的", int(num("products")))
+	case AdviceDigestOff:
+		return fmt.Sprintf("「%s」还没开启每日摘要——点一下，每天 %s 自动把昨天的结论发到这 %d 个渠道",
+			product, str("digest_time"), int(num("channels")))
+	case AdviceZeroCooldown:
+		alert := str("alert_name")
+		if alert == "" {
+			alert = metric
+		}
+		return fmt.Sprintf("「%s」的提醒「%s」没有静默期，高频同步下会反复响——给它加一个静默期，别让它把人吵到直接关掉",
+			metric, alert)
+	case AdviceAllConfigured:
+		return fmt.Sprintf("检查了 %d 个产品，基础的都配好了，进阶的四件事也做完了——今天没有要动手的，安心看数据",
+			int(num("products")))
 	default:
 		if metric == "" {
 			return "有一项需要看一眼"
@@ -449,6 +592,14 @@ func onboardingStepCN(step string) string {
 // adviceMetricPath 是指标详情的直达路径（与体检修复入口同一路径风格）。
 func adviceMetricPath(productID, metricID uint) string {
 	return fmt.Sprintf("/products/%d/metrics/%d", productID, metricID)
+}
+
+// dbOrGlobal 返回服务持有的 DB；为 nil 时回落全局（生产装配是全局，测试可注入）。
+func (s *AdviceService) dbOrGlobal() *gorm.DB {
+	if s.db != nil {
+		return s.db
+	}
+	return database.DB
 }
 
 // sortAdvices 按优先级升序；同优先级时「days 越小越前」，

@@ -33,6 +33,41 @@ type SharePoint struct {
 	Value float64 `json:"value"`
 }
 
+// ShareWeekCompare 是「和上周同日比」的结论。
+//
+// 为什么单独一个字段而不是复用 change_percent_7d：那个字段问的是「7 天前那个
+// 最早的报告涨了多少」，是数据窗口口径；外人（老板/客户/投资人）问的是
+// 「上周这个时候是多少、现在是多少」——相同的日子才有可比性，周一跟周三比没有意义。
+//
+// Percent 为 nil 的两种情况必须区分开：
+//   - HasBaseline=false：上周同日根本没有上报，**没有基准**，说 0% 是编数据；
+//   - HasBaseline=true 但 Percent=nil：上周同日的值是 0，除不了，同样不下结论。
+type ShareWeekCompare struct {
+	HasBaseline bool     `json:"has_baseline"`
+	LastWeek    float64  `json:"last_week"`
+	Current     float64  `json:"current"`
+	Percent     *float64 `json:"percent"`
+}
+
+// ShareSummary 是分享页顶部那句话的机器码 + 参数，句子由前端按 code 本地化。
+// 分享页要给「一眼看结论」，逐个指标读完才拼出结论是分享页最常见的失败方式。
+type ShareSummary struct {
+	Code   string                 `json:"code"`
+	Params map[string]interface{} `json:"params,omitempty"`
+}
+
+// 分享页顶部结论的机器码。新增时保持一码一句话，前端按 code 查 i18n。
+const (
+	// ShareSummaryAllUp 全部有基准的指标都比上周同日更高。
+	ShareSummaryAllUp = "all_up"
+	// ShareSummaryAllDown 全部有基准的指标都比上周同日更低。
+	ShareSummaryAllDown = "all_down"
+	// ShareSummaryMixed 有升有降。
+	ShareSummaryMixed = "mixed"
+	// ShareSummaryNoBaseline 一个基准都没有：本周才接入，说不了「在变好」。
+	ShareSummaryNoBaseline = "no_baseline"
+)
+
 // ShareMetric 分享页上的单个指标卡片。
 type ShareMetric struct {
 	Name   string  `json:"name"`
@@ -42,10 +77,12 @@ type ShareMetric struct {
 	// ChangePercent7d 是相对 7 天前的百分比；无历史数据时为 nil（不是 0），
 	// 让前端能区分「7 天没涨」与「没有 7 天前的数据」。
 	ChangePercent7d *float64 `json:"change_percent_7d,omitempty"`
-	TargetValue     float64  `json:"target_value,omitempty"`
-	ProgressPercent float64  `json:"progress_percent,omitempty"`
-	Remaining       float64  `json:"remaining,omitempty"`
-	UpdatedAt       *string  `json:"updated_at,omitempty"`
+	// WeekCompare 是「和上周同日比」：外人一眼要看的是这个，而不是 7 天窗口口径。
+	WeekCompare     *ShareWeekCompare `json:"week_compare,omitempty"`
+	TargetValue     float64           `json:"target_value,omitempty"`
+	ProgressPercent float64           `json:"progress_percent,omitempty"`
+	Remaining       float64           `json:"remaining,omitempty"`
+	UpdatedAt       *string           `json:"updated_at,omitempty"`
 	// Points 是近 30 天按天聚合的走势点（按日期升序，最多 30 个）。
 	// 分享页的价值在于「在涨还是在跌」，一句话结论之外还得给出一条线。
 	// 少于 2 个点时前端不画线——一个点连不成趋势，那是误导。
@@ -64,6 +101,9 @@ type ShareMilestone struct {
 type ShareSnapshot struct {
 	Product ShareProduct  `json:"product"`
 	Metrics []ShareMetric `json:"metrics"`
+	// Summary 是整页顶部那句话的机器码：逐个看完所有卡片才得出结论，分享页就白做了。
+	// 句子本地化在前端（与首页卡片同一套口径：后端只给 code + params）。
+	Summary ShareSummary `json:"summary"`
 	// TodayMilestones 今日被判定为里程碑的事件（最多 3 条，避免分享页变成流水账）。
 	TodayMilestones []ShareMilestone `json:"today_milestones"`
 	GeneratedAt     string           `json:"generated_at"`
@@ -163,11 +203,90 @@ func (s *ShareService) BuildSnapshot(productID uint) (*ShareSnapshot, error) {
 			}
 		}
 		card.Points = s.dailyPoints(m.ID, 30)
+		card.WeekCompare = s.weekCompare(m.ID, card.Value, time.Now())
 		snap.Metrics = append(snap.Metrics, card)
 	}
 
 	snap.TodayMilestones = s.todayMilestones(productID)
+	snap.Summary = buildShareSummary(snap.Metrics)
 	return snap, nil
+}
+
+// weekCompare 计算「和上周同日比」。
+//
+// 口径：取上周同一天（今天往前 7 天）那一天的**收盘值**（当天最后一条上报），
+// 与当前最新值比较。这里不用「7 天窗口最早一条」那种口径，因为周一和周三的绝对值
+// 天然不同，只有同一星期几才可比。
+//
+// 上周同日没有上报（或那条值 <= 0 无法算百分比）时 HasBaseline=false / Percent=nil，
+// 前端据此显示「上周同日还没有数据」——**绝不写 0%**，那会被读成「一点没变」。
+func (s *ShareService) weekCompare(metricID uint, current float64, now time.Time) *ShareWeekCompare {
+	db := s.dbOrGlobal()
+	out := &ShareWeekCompare{Current: current}
+	if db == nil {
+		return out
+	}
+
+	nowLocal := now.In(time.Local)
+	todayStart := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, nowLocal.Location())
+	lastWeekStart := todayStart.AddDate(0, 0, -7)
+	lastWeekEnd := lastWeekStart.AddDate(0, 0, 1)
+
+	var lastWeekLast models.MetricReport
+	if err := db.Select("id", "metric_id", "value", "created_at").
+		Where("metric_id = ? AND created_at >= ? AND created_at < ?", metricID, lastWeekStart, lastWeekEnd).
+		Order("created_at DESC, id DESC").First(&lastWeekLast).Error; err != nil {
+		// 上周同日没有任何上报：没有基准。
+		return out
+	}
+
+	out.HasBaseline = true
+	out.LastWeek = lastWeekLast.Value
+	if lastWeekLast.Value > 0 {
+		pct := (current - lastWeekLast.Value) / lastWeekLast.Value * 100
+		out.Percent = &pct
+	}
+	return out
+}
+
+// buildShareSummary 把各指标的周对比汇总成整页顶部的一句话。
+//
+// 汇总只看**有基准**的指标：没有基准的指标不能投「涨」也不能投「跌」，
+// 让它进入 mixed 会把「一个基准都没有」误报成「有升有降」。
+func buildShareSummary(metrics []ShareMetric) ShareSummary {
+	up, down, withBaseline := 0, 0, 0
+	for _, m := range metrics {
+		wc := m.WeekCompare
+		if wc == nil || !wc.HasBaseline || wc.Percent == nil {
+			continue
+		}
+		withBaseline++
+		switch {
+		case *wc.Percent > 0:
+			up++
+		case *wc.Percent < 0:
+			down++
+		}
+	}
+	out := ShareSummary{Params: map[string]interface{}{}}
+	if withBaseline == 0 {
+		out.Code = ShareSummaryNoBaseline
+		return out
+	}
+	out.Params["metrics"] = withBaseline
+	out.Params["up"] = up
+	out.Params["down"] = down
+	switch {
+	case down == 0 && up > 0:
+		out.Code = ShareSummaryAllUp
+	case up == 0 && down > 0:
+		out.Code = ShareSummaryAllDown
+	default:
+		// 有升有降，或全部持平（up=down=0）：都归 mixed，前端用 up/down 数字区分，
+		// 全部持平显示成「相比上周同期基本持平」，而不是硬凑一个「涨」。
+		out.Code = ShareSummaryMixed
+	}
+	return out
 }
 
 // dailyPoints 取某指标近 days 天每天「收盘值」组成的走势点。
