@@ -216,6 +216,14 @@ func (t *testPlatformClient) getWorkbenchOverview() (map[string]interface{}, err
 	if compare := NewWeeklyCompareService().BuildWeekCompare(productIDs, time.Now()); compare != nil {
 		out["week_compare"] = asMap(compare)
 	}
+	// 动量与今日建议：与真实网关一样，用首页同一批服务计算后回填，
+	// 让「上下文里有动量/建议事实」的用例走的是真实口径而不是手写 map。
+	if momentum := NewMomentumService().BuildMomentum(productIDs, time.Now()); momentum != nil {
+		out["momentum"] = asMap(momentum)
+	}
+	if advice := NewAdviceService().BuildToday(t.user.ID, time.Now()); advice != nil {
+		out["advice_today"] = asMap(advice)
+	}
 	return out, nil
 }
 

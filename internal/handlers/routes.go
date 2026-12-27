@@ -73,6 +73,7 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 	dryRunHandler := NewDryRunHandler()
 	healthCheckHandler := NewHealthCheckHandler()
 	onboardingHandler := NewOnboardingHandler()
+	adviceHandler := NewAdviceHandler()
 
 	// AI 配额实例必须挂在 SetupRoutes 之外的生命周期上：每条路由闭包共享同一个
 	// 计数器，每次新建 engine（测试、重建路由）都各有一份，互不干扰。
@@ -276,6 +277,9 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 
 		// 新手上手检查表：首页展示「还差几步才能听到第一声锣」（只读，按 JWT 用户归属）。
 		authenticated.GET("/onboarding/checklist", onboardingHandler.GetChecklist)
+
+		// 每日可执行建议：把体检 / 检查表 / 动量合成「今天先做这几件事」（只读，按 JWT 用户归属）。
+		authenticated.GET("/advice/today", adviceHandler.GetToday)
 
 		// AI 对话助手（两阶段：规划 → 授权执行；仅交互式登录用户）
 		//

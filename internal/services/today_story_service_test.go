@@ -140,13 +140,19 @@ func TestTodayStoryHighlightsTargetReached(t *testing.T) {
 }
 
 // 同一天反复刷新同一数值：不重复报喜（今天最大值没有超过"今天之前的历史最大值"之外的推进）。
+//
+// 基准时间固定在这一天的中午，而不是 time.Now()：否则凌晨 0~2 点跑测试时，
+// 「2 小时前」的那条刷新会落到昨天边界之外，被当成历史数据，用例即失败。
 func TestTodayStoryHighlightsOnlyOncePerDay(t *testing.T) {
 	db, productID, metricID := storySetup(t)
-	createStoryReport(t, db, metricID, productID, 1500, time.Now().AddDate(0, 0, -1))
-	createStoryReport(t, db, metricID, productID, 2600, time.Now().Add(-2*time.Hour))
-	createStoryReport(t, db, metricID, productID, 2600, time.Now())
+	nowLocal := time.Now()
+	base := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 12, 0, 0, 0, nowLocal.Location())
 
-	story := NewTodayStoryServiceWithDB(db).BuildTodayStory([]uint{productID}, time.Now())
+	createStoryReport(t, db, metricID, productID, 1500, base.AddDate(0, 0, -1))
+	createStoryReport(t, db, metricID, productID, 2600, base.Add(-2*time.Hour))
+	createStoryReport(t, db, metricID, productID, 2600, base)
+
+	story := NewTodayStoryServiceWithDB(db).BuildTodayStory([]uint{productID}, base)
 	if len(story.Highlights) != 1 {
 		t.Fatalf("highlights = %d, want 1（重复刷新同一数值不该重复报喜）: %+v",
 			len(story.Highlights), story.Highlights)

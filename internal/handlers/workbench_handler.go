@@ -27,6 +27,8 @@ type WorkbenchHandler struct {
 	recordService       *services.NotificationRecordService
 	storyService        *services.TodayStoryService
 	weekCompareService  *services.WeeklyCompareService
+	momentumService     *services.MomentumService
+	adviceService       *services.AdviceService
 }
 
 func NewWorkbenchHandler() *WorkbenchHandler {
@@ -39,6 +41,8 @@ func NewWorkbenchHandler() *WorkbenchHandler {
 		recordService:       services.NewNotificationRecordService(),
 		storyService:        services.NewTodayStoryService(),
 		weekCompareService:  services.NewWeeklyCompareService(),
+		momentumService:     services.NewMomentumService(),
+		adviceService:       services.NewAdviceService(),
 	}
 }
 
@@ -87,6 +91,13 @@ type WorkbenchOverview struct {
 	// WeekCompare 今日数值与上周同日收盘值的对比：战报只说「发生了什么」，
 	// 这张卡片回答「这算好还是不好」。没有基准时返回 no_baseline，绝不编出 0%。
 	WeekCompare *services.WeekCompare `json:"week_compare"`
+	// Momentum 动量预测：周对比只说「比上周同日好多少」，这张卡回答
+	// 「这个速度在加速还是失速、照这样多久到目标」。样本不足的指标不编结论。
+	Momentum *services.Momentum `json:"momentum"`
+	// AdviceToday 是「今天先做这几件事」：把体检 / 检查表 / 动量合成一张待办。
+	// 与 GET /api/advice/today 同一个服务调用（同源口径），首页一次拿到，
+	// 不必为了这张卡再发第二个请求。
+	AdviceToday *services.AdviceToday `json:"advice_today"`
 }
 
 // WorkbenchProduct 是桌面卡片用的产品摘要。
@@ -235,6 +246,8 @@ func (h *WorkbenchHandler) GetOverview(c *gin.Context) {
 	}
 	out.TodayStory = h.storyService.BuildTodayStory(productIDs, time.Now())
 	out.WeekCompare = h.weekCompareService.BuildWeekCompare(productIDs, time.Now())
+	out.Momentum = h.momentumService.BuildMomentum(productIDs, time.Now())
+	out.AdviceToday = h.adviceService.BuildToday(uid, time.Now())
 
 	c.JSON(http.StatusOK, gin.H{"overview": out})
 }

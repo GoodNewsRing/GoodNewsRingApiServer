@@ -50,7 +50,7 @@ type platformClient interface {
 	listRecentEvents(productID uint, limit int) ([]map[string]interface{}, error)
 	getMetricHistory(metricID uint) ([]map[string]interface{}, error)
 	getEvent(eventID uint) (map[string]interface{}, error)
-	// getWorkbenchOverview 读首页聚合（含 today_story 与 week_compare）。
+	// getWorkbenchOverview 读首页聚合（含 today_story / week_compare / momentum / advice_today）。
 	// 与其它只读工具同一防线：以用户凭证调 /api，归属由中间件裁决；
 	// 今日战报与上周对比的服务本身只接收「已过滤过的产品 ID」，不接触用户身份。
 	getWorkbenchOverview() (map[string]interface{}, error)
@@ -281,6 +281,8 @@ func (g *aiGateway) getWorkbenchOverview() (map[string]interface{}, error) {
 		Overview struct {
 			TodayStory  json.RawMessage `json:"today_story"`
 			WeekCompare json.RawMessage `json:"week_compare"`
+			Momentum    json.RawMessage `json:"momentum"`
+			AdviceToday json.RawMessage `json:"advice_today"`
 		} `json:"overview"`
 	}
 	if err := res.decode(&out); err != nil {
@@ -289,16 +291,18 @@ func (g *aiGateway) getWorkbenchOverview() (map[string]interface{}, error) {
 	// 只回填「有值的」字段：老后端还没有 today_story/week_compare 时，
 	// 空字段会让模型误以为「今天什么都没有」，而实际是「接口还没提供」。
 	patch := map[string]interface{}{}
-	if len(out.Overview.TodayStory) > 0 {
-		var story interface{}
-		if json.Unmarshal(out.Overview.TodayStory, &story) == nil && story != nil {
-			patch["today_story"] = story
+	for key, raw := range map[string]json.RawMessage{
+		"today_story":  out.Overview.TodayStory,
+		"week_compare": out.Overview.WeekCompare,
+		"momentum":     out.Overview.Momentum,
+		"advice_today": out.Overview.AdviceToday,
+	} {
+		if len(raw) == 0 {
+			continue
 		}
-	}
-	if len(out.Overview.WeekCompare) > 0 {
-		var week interface{}
-		if json.Unmarshal(out.Overview.WeekCompare, &week) == nil && week != nil {
-			patch["week_compare"] = week
+		var value interface{}
+		if json.Unmarshal(raw, &value) == nil && value != nil {
+			patch[key] = value
 		}
 	}
 	return patch, nil

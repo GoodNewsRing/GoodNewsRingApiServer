@@ -23,6 +23,10 @@ type DigestService struct {
 	notifications *ProductNotificationService
 	notifier      *NotificationService
 	records       *NotificationRecordService
+	// momentum/advice 与首页、AI 上下文用的是同一批服务：日报里的「动量」与「今天建议」
+	// 不能自己另算一套，否则用户会发现首页说失速、日报说平稳。
+	momentum *MomentumService
+	advice   *AdviceService
 }
 
 func NewDigestService() *DigestService {
@@ -31,6 +35,8 @@ func NewDigestService() *DigestService {
 		notifications: NewProductNotificationService(),
 		notifier:      NewNotificationService(),
 		records:       NewNotificationRecordService(),
+		momentum:      NewMomentumService(),
+		advice:        NewAdviceService(),
 	}
 }
 
@@ -133,8 +139,77 @@ func (s *DigestService) BuildDigest(productID uint, now time.Time) (*DigestResul
 	}
 
 	res.Title = fmt.Sprintf("📊 %s 昨日摘要", product.Name)
-	res.Content = s.renderDigestBody(product.Name, lines, res)
+	// 动量与建议段走与首页/AI 相同的服务（BuildMomentum / BuildToday），
+	// 保证「同一份结论」而不是日报自己再算一遍。
+	res.Content = s.renderDigestBody(product.Name, lines, res,
+		s.digestMomentumSection(product.ID, now),
+		s.digestAdviceSection(product.ID, product.OwnerID, now),
+	)
 	return res, nil
+}
+
+// digestMomentumSection 用与首页动量卡同一个 MomentumService 算出本产品的动量事实。
+//
+// 只取本产品、最多 3 条：日报是「昨天怎么样」的回顾加「接下来会怎样」的一句前瞻，
+// 不是把首页整张卡搬过来。
+func (s *DigestService) digestMomentumSection(productID uint, now time.Time) []string {
+	if s.momentum == nil {
+		return nil
+	}
+	m := s.momentum.BuildMomentum([]uint{productID}, now)
+	if m == nil {
+		return nil
+	}
+	if m.Code == MomentumNoData {
+		return []string{"动量：最近 14 天有数据的天数不足 8 天，样本不够，暂不给「加速/失速」结论。"}
+	}
+	out := make([]string, 0, 4)
+	for _, metric := range m.Metrics {
+		if len(out) >= 3 {
+			break
+		}
+		if sentence := MomentumSentence(metric); sentence != "" {
+			out = append(out, "动量："+sentence+"。")
+		}
+	}
+	return out
+}
+
+// digestAdviceSection 用与首页建议卡同一个 AdviceService 取本产品的建议。
+//
+// 口径同源的具体含义：这里不是另算一遍「什么算问题」，而是调用
+// BuildToday(owner) 后按 product_id 过滤——首页看到的建议与日报里写的是同一批对象。
+func (s *DigestService) digestAdviceSection(productID, ownerID uint, now time.Time) []string {
+	if s.advice == nil || ownerID == 0 {
+		return nil
+	}
+	today := s.advice.BuildToday(ownerID, now)
+	if today == nil {
+		return nil
+	}
+	switch today.Code {
+	case AdviceNoProducts:
+		// 用户没有产品就不可能有这个产品的日报，直接不写建议段。
+		return nil
+	case AdviceAllClear:
+		return nil
+	}
+	out := make([]string, 0, 4)
+	for _, a := range today.Advices {
+		// 严格按产品过滤：上手检查表这类用户级建议（ProductID 为 0）不往每个产品的
+		// 日报里各塞一遍，否则三个产品就收到三份一样的「还差一步」。
+		if a.ProductID != productID {
+			continue
+		}
+		if len(out) >= 3 {
+			break
+		}
+		out = append(out, "今天建议："+AdviceSentence(a)+"。")
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // metricValuesAround 返回指标在 dayStart 之前最后一次值、以及当天最后一次值。
@@ -156,7 +231,11 @@ func (s *DigestService) metricValuesAround(metricID uint, dayStart time.Time) (l
 }
 
 // renderDigestBody 把事实拼成人话。纯模板，不调模型。
-func (s *DigestService) renderDigestBody(productName string, lines []metricDigestLine, res *DigestResult) string {
+//
+// momentumLines / adviceLines 由调用方用同一批服务算好后传入（可以是 nil）：
+// 它们为空时不出段，摘要保持原来的样子。
+func (s *DigestService) renderDigestBody(productName string, lines []metricDigestLine, res *DigestResult,
+	momentumLines, adviceLines []string) string {
 	var b strings.Builder
 	if len(lines) == 0 {
 		b.WriteString("昨天没有新的指标上报。\n")
@@ -188,6 +267,13 @@ func (s *DigestService) renderDigestBody(productName string, lines []metricDiges
 	b.WriteString("。\n")
 	if res.BrokenChannels > 0 {
 		b.WriteString(fmt.Sprintf("⚠️ 有 %d 个通知渠道最近发送失败，可能收不到提醒。\n", res.BrokenChannels))
+	}
+	// 接下来会怎样（动量）与今天该做什么（建议）：这两段让日报不止是回看。
+	for _, line := range momentumLines {
+		b.WriteString(line + "\n")
+	}
+	for _, line := range adviceLines {
+		b.WriteString(line + "\n")
 	}
 	return b.String()
 }

@@ -111,6 +111,16 @@ func aiToolSpecs() []aiToolSpec {
 			ArgsExample: `{}`,
 		},
 		{
+			Name:        "momentum_status",
+			Description: "读取动量预测：每个指标最近 7 天比前 7 天是加速还是失速、照当前速度几天到目标或下一档；样本不足时明确说样本不够（只读）",
+			ArgsExample: `{}`,
+		},
+		{
+			Name:        "advice_today",
+			Description: "读取今天最该做的事：按优先级排好的建议（修渠道、配提醒、走完上手步骤、失速预警、临门里程碑），每条带可跳转的修复入口（只读）",
+			ArgsExample: `{}`,
+		},
+		{
 			Name:        "create_github_metrics",
 			Description: "为已有产品接入 GitHub 仓库并补齐缺失的 GitHub 指标（Stars/Forks/Issues/PRs/Watchers）",
 			Writable:    true,
@@ -214,9 +224,10 @@ func buildSystemPrompt(extra string) string {
 
 可执行工具（写操作，用户授权后才执行）：
 ` + writable.String() + `
-只读数据（产品、指标、提醒、通知、最近事件、今日战报、与上周同日对比）已由后端自动读取
-并放进下面的 DATA 段，你不需要、也无法调用任何查询工具（today_status / week_compare /
-list_products / get_product_overview 都属于这类只读数据，写进 actions 会被剔除）。
+只读数据（产品、指标、提醒、通知、最近事件、今日战报、与上周同日对比、动量预测、今日建议）
+已由后端自动读取并放进下面的 DATA 段，你不需要、也无法调用任何查询工具（today_status /
+week_compare / momentum_status / advice_today / list_products / get_product_overview
+都属于这类只读数据，写进 actions 会被剔除）。
 
 输出要求（必须严格遵守）：
 1. 只能输出一个 JSON 对象，不要输出任何解释性文字、Markdown 代码块标记或多余内容。
@@ -667,6 +678,9 @@ func (s *AIAssistantService) todayStatusLines(overview map[string]interface{}) [
 		}
 	}
 
+	lines = append(lines, momentumLines(overview["momentum"])...)
+	lines = append(lines, adviceLines(overview["advice_today"])...)
+
 	return lines
 }
 
@@ -756,6 +770,156 @@ func jsonFloatText(v interface{}) string {
 	default:
 		return "-"
 	}
+}
+
+// momentumLines 把 /workbench/overview 的 momentum 翻成「在加速还是失速、几天到目标」。
+//
+// 与前端动量卡、每日摘要共用同一个 MomentumService 的结论与同一句中文
+// （MomentumSentence），保证 AI 说出来的话与用户看到的卡片是同一件事。
+//
+// 三条硬约束：
+//   - code=no_data：明确写「样本不够」，不写「没有增长」——那是把「没数据」当结论；
+//   - 模型列表最多 5 条：动量的价值在于挑出真正需要关心的那几个指标；
+//   - 字段缺失（老后端还没动量）时整段不出现，不让模型以为「所有指标都平稳」。
+func momentumLines(raw interface{}) []string {
+	m, ok := raw.(map[string]interface{})
+	if !ok || m == nil {
+		return nil
+	}
+	code, _ := m["code"].(string)
+	if code == MomentumNoData {
+		return []string{
+			"动量预测（后端实时计算，以此为准）：",
+			"  - 各指标最近 14 天有数据的天数都不足 8 天，样本不够，暂时不给「加速/失速」结论。不要据此编造趋势。",
+		}
+	}
+	metrics, _ := m["metrics"].([]interface{})
+	if len(metrics) == 0 {
+		return nil
+	}
+	lines := []string{"动量预测（最近 7 天 vs 前 7 天，后端实时计算，以此为准）："}
+	for i, rawMetric := range metrics {
+		if i >= 5 {
+			break
+		}
+		mm, ok := rawMetric.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		metric := MomentumMetric{
+			Code:             aiJSONString(mm["code"]),
+			MetricName:       aiJSONString(mm["metric_name"]),
+			Unit:             aiJSONString(mm["unit"]),
+			ProductName:      aiJSONString(mm["product_name"]),
+			Speed:            aiJSONFloat(mm["speed"]),
+			PrevSpeed:        aiJSONFloat(mm["prev_speed"]),
+			TargetValue:      aiJSONFloat(mm["target_value"]),
+			NextMilestone:    aiJSONFloat(mm["next_milestone"]),
+			MilestoneEtaDays: aiJSONIntPtr(mm["milestone_eta_days"]),
+			EtaDays:          aiJSONIntPtr(mm["eta_days"]),
+			OnTrack:          aiJSONBoolPtr(mm["on_track"]),
+		}
+		if sentence := MomentumSentence(metric); sentence != "" {
+			lines = append(lines, "  - "+sentence)
+		}
+	}
+	return lines
+}
+
+// adviceLines 把 /workbench/overview 的 advice_today 翻成「今天先做这几件事」。
+//
+// 与首页建议卡、每日摘要共用同一个 AdviceService 的结论与同一句中文
+// （AdviceSentence）：同一件事在三个地方必须说同一句话。
+func adviceLines(raw interface{}) []string {
+	a, ok := raw.(map[string]interface{})
+	if !ok || a == nil {
+		return nil
+	}
+	code, _ := a["code"].(string)
+	switch code {
+	case AdviceNoProducts:
+		return []string{"今日建议（后端实时计算）：", "  - 该用户还没有任何产品，今天没有可执行建议；如需接入，可按用户要求创建产品/指标。"}
+	case AdviceAllClear:
+		if items, _ := a["advices"].([]interface{}); len(items) > 0 {
+			if item, _ := items[0].(map[string]interface{}); item != nil {
+				if params, _ := item["params"].(map[string]interface{}); params != nil {
+					return []string{"今日建议（后端实时计算）：",
+						fmt.Sprintf("  - 体检了 %s 个产品，该配的都配好了，今天没有需要动手的事。",
+							jsonFloatText(params["products"]))}
+				}
+			}
+		}
+		return []string{"今日建议（后端实时计算）：", "  - 没有需要动手的事。"}
+	}
+	items, _ := a["advices"].([]interface{})
+	if len(items) == 0 {
+		return nil
+	}
+	lines := []string{"今日建议（按优先级从高到低，后端实时计算，以此为准）："}
+	for i, rawItem := range items {
+		if i >= 5 {
+			break
+		}
+		item, ok := rawItem.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		advice := Advice{
+			Code:        aiJSONString(item["code"]),
+			TitleCode:   aiJSONString(item["title_code"]),
+			Params:      aiJSONMap(item["params"]),
+			ProductName: aiJSONString(item["product_name"]),
+			MetricName:  aiJSONString(item["metric_name"]),
+		}
+		lines = append(lines, "  - "+AdviceSentence(advice))
+	}
+	if more := aiJSONFloat(a["more"]); more > 0 {
+		lines = append(lines, fmt.Sprintf("  （还有 %s 条没列出）", jsonFloatText(more)))
+	}
+	return lines
+}
+
+// ---- 从 JSON 解码后的 map 里取值的容错助手 ----
+//
+// 统一加 aiJSON 前缀：services 包里已有测试助手 stringOf / floatOf（同一编译单元，
+// 重名会直接编译失败），而这两个名字太通用，不适合挤占包级标识符。
+
+func aiJSONString(v interface{}) string {
+	s, _ := v.(string)
+	return s
+}
+
+func aiJSONFloat(v interface{}) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case int:
+		return float64(n)
+	default:
+		return 0
+	}
+}
+
+func aiJSONIntPtr(v interface{}) *int {
+	n, ok := v.(float64)
+	if !ok {
+		return nil
+	}
+	i := int(n)
+	return &i
+}
+
+func aiJSONBoolPtr(v interface{}) *bool {
+	b, ok := v.(bool)
+	if !ok {
+		return nil
+	}
+	return &b
+}
+
+func aiJSONMap(v interface{}) map[string]interface{} {
+	m, _ := v.(map[string]interface{})
+	return m
 }
 
 // metricFocusLines 生成「当前聚焦指标」的上下文：指标元信息、它的提醒、最近几次上报。

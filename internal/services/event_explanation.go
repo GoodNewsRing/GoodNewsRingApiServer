@@ -186,7 +186,8 @@ type ExplainItem struct {
 }
 
 // EventView 事件 + 人话解释。事件列表、收件箱、详情都返回这个形态：
-// 原有字段一个不少（内嵌 ScreenEvent），只多出 explanation / explanation_items。
+// 原有字段一个不少（内嵌 ScreenEvent），只多出 explanation / explanation_items
+// 与 anomaly（这次变化相对历史算大还是算小）。
 //
 // 不把解释写回事件表：解释是「对已有判定字段的派生视图」，随 TriggerDetail
 // 一起变化，存两份会不同步（改了口径还得回填历史数据）。
@@ -194,6 +195,9 @@ type EventView struct {
 	models.ScreenEvent
 	Explanation      *EventExplanation `json:"explanation,omitempty"`
 	ExplanationItems []ExplainItem     `json:"explanation_items,omitempty"`
+	// Anomaly 本次变化相对该指标历史典型变化的放大倍数（只对正向变化有意义）。
+	// nil 表示无法判断（没有指标或查询失败），前端隐藏这一行。
+	Anomaly *Anomaly `json:"anomaly,omitempty"`
 }
 
 // BuildEventViews 给一批事件附上解释（同一实例复用，避免每条事件新建服务）。
@@ -210,16 +214,19 @@ type InboxEventView struct {
 	CrossProductUnreadEvent
 	Explanation      *EventExplanation `json:"explanation,omitempty"`
 	ExplanationItems []ExplainItem     `json:"explanation_items,omitempty"`
+	Anomaly          *Anomaly          `json:"anomaly,omitempty"`
 }
 
 // BuildInboxViews 给收件箱事件批量附上解释。
 func (e *EventExplainer) BuildInboxViews(rows []CrossProductUnreadEvent) []InboxEventView {
 	out := make([]InboxEventView, 0, len(rows))
 	for i := range rows {
+		ev := &rows[i].ScreenEvent
 		out = append(out, InboxEventView{
 			CrossProductUnreadEvent: rows[i],
-			Explanation:             e.Explain(&rows[i].ScreenEvent),
-			ExplanationItems:        e.ExplainDetail(&rows[i].ScreenEvent),
+			Explanation:             e.Explain(ev),
+			ExplanationItems:        e.ExplainDetail(ev),
+			Anomaly:                 e.explainAnomaly(ev),
 		})
 	}
 	return out
@@ -235,5 +242,18 @@ func (e *EventExplainer) viewOf(event *models.ScreenEvent) EventView {
 		ScreenEvent:      *event,
 		Explanation:      e.Explain(event),
 		ExplanationItems: e.ExplainDetail(event),
+		Anomaly:          e.explainAnomaly(event),
 	}
+}
+
+// explainAnomaly 用同一条数据库连接算异常结论。
+//
+// 复用 EventExplainer 的 db 而不是新建 AnomalyService：事件列表一次要渲染几十条，
+// 每条各建服务会重复拿连接；也保证「解释」与「异常」永远看同一份数据快照。
+func (e *EventExplainer) explainAnomaly(event *models.ScreenEvent) *Anomaly {
+	if e == nil || event == nil {
+		return nil
+	}
+	svc := NewAnomalyServiceWithDB(e.db)
+	return svc.BuildAnomaly(event)
 }
