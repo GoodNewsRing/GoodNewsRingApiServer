@@ -46,6 +46,14 @@ func (s *ProductService) UpdateProduct(productID uint, name, description, github
 	return database.DB.Model(&models.Product{}).Where("id = ?", productID).Updates(updates).Error
 }
 
+// UpdateProductVisibility 只改「公开大屏」这一个字段。
+// 单独一个方法而不是塞进 UpdateProduct 的可变参：AI 助手与场景编辑器走的是全文更新，
+// 它们不该顺手把大屏下线（那是一次对外可见性变更，只应由所有者在本人的编辑页触发）。
+func (s *ProductService) UpdateProductVisibility(productID uint, publicDashboard bool) error {
+	return database.DB.Model(&models.Product{}).Where("id = ?", productID).
+		Update("public_dashboard", publicDashboard).Error
+}
+
 func (s *ProductService) GetUserProducts(userID uint) ([]models.Product, error) {
 	var products []models.Product
 	// 租户隔离兜底：只有与用户同租户的产品才会被列出。

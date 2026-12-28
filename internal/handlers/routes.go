@@ -53,6 +53,7 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 	githubApiTokenHandler := NewGitHubApiTokenHandler()
 	screenEventHandler := NewScreenEventHandler()
 	shareHandler := NewShareHandler()
+	quickstartHandler := NewQuickstartHandler()
 	pinnedProductHandler := NewPinnedProductHandler()
 	dashboardHandler := NewDashboardHandler()
 	apiTokenHandler := NewApiTokenHandler()
@@ -109,6 +110,10 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		// 大屏监控数据（公开访问）
 		api.GET("/products/:id/dashboard-metrics", metricHandler.GetProductDashboardMetrics)
 
+		// 嵌入用徽章（公开访问）：一个产品名 + 当前值，任意网页都能 <img> 引入。
+		// 与分享快照同一条白名单思路，只输出两项、不带成员/密钥。
+		api.GET("/products/:id/share/badge.svg", quickstartHandler.GetBadge)
+
 		// 对外分享快照（公开访问，只读、白名单字段）。
 		// 分享页要给客户/老板看，必须免登录；内涵盖的信息比大屏少，
 		// 只是「产品现在怎么样」的一句话版本。
@@ -145,6 +150,9 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		authenticated.POST("/api-tokens/:token_id/renew", apiTokenHandler.RenewToken)
 		authenticated.POST("/api-tokens/:token_id/deactivate", apiTokenHandler.DeactivateToken)
 		authenticated.DELETE("/api-tokens/:token_id", apiTokenHandler.DeleteToken)
+
+		// 「90 秒上手」：一次调用建好产品/指标/提醒/渠道，并真实响一次。
+		authenticated.POST("/quickstart", quickstartHandler.Start)
 
 		// 仪表板相关
 		authenticated.GET("/dashboard/stats", dashboardHandler.GetDashboardStats)
@@ -340,6 +348,11 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 
 	// WebSocket路由（不需要中间件，在handler中验证token）
 	r.GET("/ws/products/:id", wsHandler.HandleProductWebSocket)
+
+	// 分享页的服务端 HTML（带 og/twitter 社交卡片）。
+	// 与 /api/products/:id/share 同一份快照、同一套白名单；职责分工是
+	// 「/api 给前端拿数据，/share 给抓取器与路人看卡片」，不在这里暴露登录态内容。
+	r.GET("/share/:id", shareHandler.GetSharePage)
 
 	// WebSocket管理路由
 	wsApi := api.Group("/ws")

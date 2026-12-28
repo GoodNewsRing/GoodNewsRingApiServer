@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/services"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 type MetricHandler struct {
@@ -133,7 +135,23 @@ func (h *MetricHandler) GetProductDashboardMetrics(c *gin.Context) {
 		return
 	}
 
-	// 验证产品是否存在
+	// 公开大屏的唯一判定点：与 WS /ws/products/:id 共用 services.DashboardAccess，
+	// 避免「HTTP 关了、WS 还开着」这种各自为政的漏判。
+	switch err := services.DashboardAccess(uint(productID)); {
+	case errors.Is(err, services.ErrDashboardNotPublic):
+		c.JSON(http.StatusForbidden, gin.H{
+			"error": "Public dashboard is closed for this product",
+			"code":  "DASHBOARD_NOT_PUBLIC",
+		})
+		return
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": "Product not found"})
+		return
+	case err != nil:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to check dashboard access"})
+		return
+	}
+
 	product, err := h.productService.GetProductByID(uint(productID))
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Product not found"})

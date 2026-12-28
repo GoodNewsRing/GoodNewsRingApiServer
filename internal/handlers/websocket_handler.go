@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -211,6 +212,24 @@ func (h *WebSocketHandler) HandleProductWebSocket(c *gin.Context) {
 		return
 	}
 	_ = product
+
+	// 与 HTTP /api/products/:id/dashboard-metrics 共用同一个判定：所有者关掉公开大屏后，
+	// 这块屏的两个入口必须一起下线。放在 upgrade 之前拒绝，客户端拿到的是明确的 403，
+	// 而不是「连接建立成功、却永远收不到数据」。
+	if err := services.DashboardAccess(uint(productID)); err != nil {
+		if errors.Is(err, services.ErrDashboardNotPublic) {
+			c.JSON(http.StatusForbidden, gin.H{
+				"error": "Public dashboard is closed for this product",
+				"code":  websocket.ErrorCodePermissionDenied,
+			})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Failed to check dashboard access",
+			"code":  websocket.ErrorCodeInternalError,
+		})
+		return
+	}
 
 	// 升级HTTP连接为WebSocket
 	conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)

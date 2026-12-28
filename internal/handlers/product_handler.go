@@ -191,6 +191,8 @@ func (h *ProductHandler) UpdateProduct(c *gin.Context) {
 		Description string `json:"description"`
 		GithubRepo  string `json:"github_repo"`
 		HomepageURL string `json:"homepage_url"`
+		// 指针：老客户端与 AI 助手不带这个字段时保持不变，而不是被零值悄悄关掉大屏。
+		PublicDashboard *bool `json:"public_dashboard"`
 	}
 
 	if err := c.ShouldBindJSON(&updateData); err != nil {
@@ -201,6 +203,14 @@ func (h *ProductHandler) UpdateProduct(c *gin.Context) {
 	if err := h.productService.UpdateProduct(uint(productID), updateData.Name, updateData.Description, updateData.GithubRepo, updateData.HomepageURL); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update product"})
 		return
+	}
+
+	// 显式给了才改：省略等于「别动我现在的设置」。
+	if updateData.PublicDashboard != nil {
+		if err := h.productService.UpdateProductVisibility(uint(productID), *updateData.PublicDashboard); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update dashboard visibility"})
+			return
+		}
 	}
 
 	// 获取更新后的产品信息
@@ -364,11 +374,11 @@ func (h *ProductHandler) addCurrentValuesToProduct(product *models.Product) map[
 		metricsWithCurrentValue := make([]map[string]interface{}, len(product.Metrics))
 		for i, metric := range product.Metrics {
 			metricMap := map[string]interface{}{
-				"id":          metric.ID,
-				"name":        metric.Name,
-				"description": metric.Description,
-				"unit":        metric.Unit,
-				"type":        metric.Type,
+				"id":           metric.ID,
+				"name":         metric.Name,
+				"description":  metric.Description,
+				"unit":         metric.Unit,
+				"type":         metric.Type,
 				"enabled":      metric.Enabled,
 				"config":       metric.Config,
 				"target_value": metric.TargetValue,
