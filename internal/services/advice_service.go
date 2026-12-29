@@ -64,6 +64,17 @@ const (
 	// AdviceZeroCooldown 直接复用体检的机器码（见上面「体检来源的建议复用机器码」约定）：
 	// 零静默期提醒以前被 adviceFromHealthIssue 的 default 分支丢弃，现在接回建议层。
 	AdviceZeroCooldown = HealthZeroCooldown
+	// AdviceMetricNeverReported / AdviceMetricPullFailing 是 stale_metric 的两个细分
+	// title_code：同一条体检事实（数据断了），按原因给出不同的句子与修法。
+	// 通用句仍用 AdviceMetricStale（= HealthStaleMetric），reason 未知时退回它。
+	AdviceMetricNeverReported = "metric_never_reported"
+	AdviceMetricPullFailing   = "metric_pull_failing"
+	AdviceMetricStale         = HealthStaleMetric
+	// AdvicePullFailure / AdvicePullFailureRepo 来自拉取失败告警表（PullFailureAlertService）：
+	// 数据断了不到 24 小时（stale_metric 还没到阈值）时，用户已经从站内信知道了，
+	// 建议卡也必须能说出来——否则「消息里有、首页没有」，用户会以为首页没跟上。
+	AdvicePullFailure     = "pull_failure"
+	AdvicePullFailureRepo = "pull_failure_repo"
 )
 
 // AdviceActionEnableDigest 是建议行上的一次性动作：点一下就把该产品所有启用渠道
@@ -76,7 +87,10 @@ const AdviceActionEnableDigest = "enable_digest"
 // 其次是「已经接上但数据断了」（stale），再其次是「还能补上就更好的」（上手步骤），
 // 最后才是「未来可能会落后」的预测类建议（失速/临门）。
 const (
-	advicePriorityChannel    = 1
+	advicePriorityChannel = 1
+	// advicePriorityStale 与渠道并列最高：数据断了和大屏上的数字不是现值，是同一件事的
+	// 两种表现，都比「还差一步配置」更紧急——正在用大屏的人会被旧数字误导。
+	advicePriorityStale      = 1
 	advicePriorityOnboarding = 2
 	advicePriorityMomentum   = 3
 	advicePriorityMilestone  = 4
@@ -198,6 +212,17 @@ func (s *AdviceService) BuildToday(userID uint, now time.Time) *AdviceToday {
 			}
 		}
 	}
+
+	// 1.5) 拉取/同步连续失败：这是比「体检发现 7 天没数据」更早的事实——
+	//      刚断 3 次、还没到 24 小时阈值时体检不报，但站内信已经发了。
+	//      同一指标如果体检已经报了 stale_metric（原因 pull_failing），这里不重复。
+	seenStaleMetric := map[uint]bool{}
+	for _, a := range collected {
+		if a.TitleCode == AdviceMetricPullFailing || a.TitleCode == AdviceMetricNeverReported || a.TitleCode == AdviceMetricStale {
+			seenStaleMetric[a.MetricID] = true
+		}
+	}
+	collected = append(collected, s.pullFailureAdvices(productIDs, collected, seenStaleMetric, now)...)
 
 	// 2) 上手检查表：还没走完时只给「下一步」，不是把 5 步全列一遍——
 	//    一次给出五件事等于什么都没说清今天先做哪件。
@@ -344,13 +369,35 @@ func adviceFromHealthIssue(issue HealthIssue) (Advice, bool) {
 	}
 
 	priority := advicePriorityOnboarding
+	titleCode := issue.Code
 	switch issue.Code {
 	case HealthBrokenChannel, HealthUntestedChannel:
 		priority = advicePriorityChannel
 	case HealthNoAlerts, HealthRepoWithoutMetric:
 		priority = advicePriorityChannel
 	case HealthStaleMetric:
-		priority = advicePriorityOnboarding
+		// 断流和「提醒配置错了」是同一档：大屏上没有现值的数字，比任何配置项都更
+		// 该先看一眼——正在看大屏的会议室里，没人知道这个数字是两天前的。
+		// 但和渠道故障不同：渠道坏了至少还能看见数，断流是连数都没有。
+		priority = advicePriorityStale
+		// 原因必须带进建议：从没接上、拉取失败、静默三种修法不同，
+		// 前端按 title_code 选句子（adviceStaleMetric / adviceStalePullFailing /
+		// adviceStaleNever）。没有 reason 时退回通用句，不猜。
+		params["reason"] = issue.Reason
+		if issue.LastReportAt != nil {
+			params["last_report_at"] = issue.LastReportAt.Format(time.RFC3339)
+		}
+		if issue.AgeHours != nil {
+			// 精确到小时的数字（浮点），前端负责渲染成「X 天前」；
+			// 但句子模板要用它来挑「天/小时」的量词。
+			params["age_hours"] = *issue.AgeHours
+		}
+		switch issue.Reason {
+		case StaleReasonNeverReported:
+			titleCode = AdviceMetricNeverReported
+		case StaleReasonPullFailing:
+			titleCode = AdviceMetricPullFailing
+		}
 	case HealthZeroCooldown:
 		// 以前这一条被丢弃（「与今天做什么无关」）。但它是**最容易被忽略且代价最高**的
 		// 配置问题：零静默期的高频提醒会在几小时内把人吵到直接关掉提醒，此后整个产品
@@ -366,7 +413,7 @@ func adviceFromHealthIssue(issue HealthIssue) (Advice, bool) {
 	}
 	return Advice{
 		Code:        issue.Code,
-		TitleCode:   issue.Code,
+		TitleCode:   titleCode,
 		Params:      params,
 		Path:        issue.FixPath,
 		Priority:    priority,
@@ -377,8 +424,120 @@ func adviceFromHealthIssue(issue HealthIssue) (Advice, bool) {
 	}, true
 }
 
-// adviceFromAdvanceStep 把进阶清单的下一步翻译成建议。
+// pullFailureAdvices 把拉取失败告警表翻译成「今天能动手」的建议。
 //
+// 与体检 stale_metric 的分工：stale_metric 看的是「数据多久没更新」（24h 阈值），
+// 这里看的是「拉取/同步是否正在连续失败」——两者大部分时候指向同一件事，但断流
+// 刚开始（3 次失败约 15 分钟）时只有这里有事实，用户已经在消息中心收到了站内信，
+// 首页建议卡不能说「今天没事」。
+//
+// 去重：体检已经报过 stale_metric 的指标不重复出建议（同一条指标只给一个入口）；
+// 但把「连续失败次数」补进那一条已有的 params，否则用户只能看到「5 小时没新数据」，
+// 看不出「它其实正在每 5 分钟失败一次」。
+// 仓库级失败（MetricID=0）按产品一条，指向产品编辑页（仓库地址与 Token 在那里改）。
+func (s *AdviceService) pullFailureAdvices(productIDs []uint, collected []Advice,
+	seenStaleMetric map[uint]bool, now time.Time) []Advice {
+	if len(productIDs) == 0 {
+		return nil
+	}
+	var rows []models.MetricPullFailure
+	if err := s.dbOrGlobal().Where("product_id IN ? AND alerted_at IS NOT NULL AND consecutive_failures > 0",
+		productIDs).Order("last_failure_at DESC").Find(&rows).Error; err != nil {
+		return nil
+	}
+
+	out := make([]Advice, 0, len(rows))
+	for _, row := range rows {
+		if row.MetricID != 0 && seenStaleMetric[row.MetricID] {
+			// 体检那条建议只说「多久没新数据」，说不出「正在连续失败几次」——
+			// 而「刚断 15 分钟」和「已经断了 3 天」该做的事不一样。
+			// 只补 params，不新增第二条：同一个指标在首页只保留一个入口。
+			enrichStaleAdviceWithFailures(collected, row)
+			continue
+		}
+
+		params := map[string]interface{}{
+			"product_name":         s.productNameOf(row.ProductID),
+			"source":               row.Source,
+			"consecutive_failures": row.ConsecutiveFailures,
+		}
+		if row.MetricID != 0 {
+			params["metric_name"] = s.metricNameOf(row.MetricID)
+		}
+		if row.Repo != "" {
+			params["repo"] = row.Repo
+		}
+		if row.LastSuccessAt != nil {
+			params["age_hours"] = now.Sub(*row.LastSuccessAt).Hours()
+		}
+
+		code := AdvicePullFailure
+		path := fmt.Sprintf("/products/%d/metrics/%d/edit", row.ProductID, row.MetricID)
+		metricID := row.MetricID
+		if row.Source == models.PullSourceGitHubSync || row.MetricID == 0 {
+			code = AdvicePullFailureRepo
+			path = fmt.Sprintf("/products/%d/edit", row.ProductID)
+			metricID = 0
+		}
+
+		metricName, _ := params["metric_name"].(string)
+		productName, _ := params["product_name"].(string)
+		out = append(out, Advice{
+			Code:        code,
+			TitleCode:   code,
+			Params:      params,
+			Path:        path,
+			Priority:    advicePriorityStale,
+			ProductID:   row.ProductID,
+			ProductName: productName,
+			MetricID:    metricID,
+			MetricName:  metricName,
+		})
+	}
+	return out
+}
+
+// enrichStaleAdviceWithFailures 把「体检已报 stale、拉取也正在连续失败」的指标补齐事实。
+//
+// 只在这一条建议还没有这些键时写入，并且只碰 params：前端与 AdviceSentence 都按
+// title_code 选模板，多出来的键不改变文案骨架。collected 是值切片，按索引回写。
+func enrichStaleAdviceWithFailures(collected []Advice, row models.MetricPullFailure) {
+	for i := range collected {
+		if collected[i].MetricID != row.MetricID {
+			continue
+		}
+		switch collected[i].TitleCode {
+		case AdviceMetricPullFailing, AdviceMetricNeverReported, AdviceMetricStale:
+		default:
+			continue
+		}
+		if collected[i].Params == nil {
+			collected[i].Params = map[string]interface{}{}
+		}
+		if _, ok := collected[i].Params["consecutive_failures"]; !ok {
+			collected[i].Params["consecutive_failures"] = row.ConsecutiveFailures
+		}
+		return
+	}
+}
+
+// productNameOf / metricNameOf 查询失败时返回空串：建议句里少了名字也不该让整张卡失败。
+func (s *AdviceService) productNameOf(productID uint) string {
+	var p models.Product
+	if err := s.dbOrGlobal().Select("name").First(&p, productID).Error; err != nil {
+		return ""
+	}
+	return p.Name
+}
+
+func (s *AdviceService) metricNameOf(metricID uint) string {
+	var m models.Metric
+	if err := s.dbOrGlobal().Select("name").First(&m, metricID).Error; err != nil {
+		return ""
+	}
+	return m.Name
+}
+
 // 静默期那一步不在这里：它已经由体检 zero_cooldown 的 advice 覆盖（同一份事实只说一次）。
 func adviceFromAdvanceStep(cl *AdvanceChecklist, productCount int) Advice {
 	params := map[string]interface{}{}
@@ -509,6 +668,28 @@ func AdviceSentence(a Advice) string {
 		}
 		return 0
 	}
+	// count 读次数/天数/个数：params 是 map[string]interface{}，写入处有 int、float64
+	// 两种（count 直接取模型里的 int 列，age 由 time.Duration 算成 float64）。
+	// 旧实现只认 float64，int 列会被静默读成 0——真机日报因此出现过
+	// 「已经连续 0 次拉取失败」这种既错误又泄气的话。
+	// 少一个数不能让整条建议消失，所以未知类型仍然回落 0，但已知类型要读对。
+	count := func(key string) float64 {
+		if p == nil {
+			return 0
+		}
+		switch v := p[key].(type) {
+		case float64:
+			return v
+		case int:
+			return float64(v)
+		case int64:
+			return float64(v)
+		case uint:
+			return float64(v)
+		default:
+			return 0
+		}
+	}
 	metric := str("metric_name")
 	product := str("product_name")
 	if metric == "" {
@@ -518,6 +699,12 @@ func AdviceSentence(a Advice) string {
 		product = a.ProductName
 	}
 	unit := str("unit")
+	// 连续失败次数在正常范围内一定 ≥2；读成 0 或 1 说明参数丢了。
+	// 与其印一个假数字，不如承认「拉取一直失败，次数没记全」。
+	failCount := ""
+	if c := int(count("consecutive_failures")); c >= 2 {
+		failCount = fmt.Sprintf(" %d 次", c)
+	}
 
 	switch a.TitleCode {
 	case HealthBrokenChannel:
@@ -528,8 +715,29 @@ func AdviceSentence(a Advice) string {
 		return fmt.Sprintf("「%s」没有任何启用的提醒，增长时不会响——先配一条提醒", metric)
 	case HealthRepoWithoutMetric:
 		return fmt.Sprintf("「%s」绑了 GitHub 仓库但没有 GitHub 指标，什么都不会同步", product)
+	case AdviceMetricNeverReported:
+		return fmt.Sprintf("「%s」还没有上报过数据，大屏上的数字不是现在的——先把接入配好", metric)
+	case AdviceMetricPullFailing:
+		// failCount 为空（参数没带次数）时退回原句，不硬编一个「0 次」。
+		if failCount == "" {
+			return fmt.Sprintf("「%s」的数据源一直没送来新数据%s，自动拉取或推送可能失败了——去查一下数据源",
+				metric, adviceAgeCN(a))
+		}
+		return fmt.Sprintf("「%s」的数据源已连续失败%s%s，自动拉取或推送一直没成功——去查一下数据源",
+			metric, failCount, adviceAgeCN(a))
+	case AdvicePullFailure:
+		return fmt.Sprintf("「%s」的拉取已连续失败%s%s，大屏上的数字停在最后一次成功的时候——去检查接口地址与鉴权",
+			metric, failCount, adviceAgeCN(a))
+	case AdvicePullFailureRepo:
+		repo := str("repo")
+		if repo == "" {
+			repo = "GitHub 仓库"
+		}
+		return fmt.Sprintf("「%s」的 %s 已连续同步失败%s%s，GitHub 指标不会再更新——多半是仓库改名/转私有或 Token 失效",
+			product, repo, failCount, adviceAgeCN(a))
 	case HealthStaleMetric:
-		return fmt.Sprintf("「%s」最近 7 天没有新数据，可能是拉取或上报断了", metric)
+		return fmt.Sprintf("「%s」已经%s没有新数据，可能是上报断了——看看数据源还在不在",
+			metric, adviceAgeCN(a))
 	case AdviceOnboardingStep:
 		step := str("step")
 		return fmt.Sprintf("上手检查表还差「%s」（%d/%d）——先走这一步",
@@ -602,12 +810,21 @@ func (s *AdviceService) dbOrGlobal() *gorm.DB {
 	return database.DB
 }
 
-// sortAdvices 按优先级升序；同优先级时「days 越小越前」，
-// 再按产品/指标 ID 稳定排序，保证同一份数据每次顺序一致。
+// sortAdvices 按优先级升序；同优先级时：
+//
+//	①「正在断流」的事实（拉取告警、体检判 pull_failing 的 stale）排在最前——
+//	  它不是「数字停在几天前」，而是「今天这几分钟里正在失败」，比同档的静默
+//	  指标更该先说，否则产品 ID 靠后的断流会被别的产品的静默指标挤出前 5 条；
+//	② days 越小越前；
+//	③ 按产品/指标 ID 稳定排序，保证同一份数据每次顺序一致。
 func sortAdvices(items []Advice) {
 	sort.SliceStable(items, func(i, j int) bool {
 		if items[i].Priority != items[j].Priority {
 			return items[i].Priority < items[j].Priority
+		}
+		ri, rj := adviceRankFreshFailure(items[i]), adviceRankFreshFailure(items[j])
+		if ri != rj {
+			return ri < rj
 		}
 		di, dj := adviceDays(items[i]), adviceDays(items[j])
 		if di != dj {
@@ -618,6 +835,50 @@ func sortAdvices(items []Advice) {
 		}
 		return items[i].MetricID < items[j].MetricID
 	})
+}
+
+// adviceRankFreshFailure 标记「此刻正在失败」的建议，用于同优先级内的排序。
+//
+// 背景（2026-12-30 真机验证发现）：拉取告警已经写进站内信，但今日建议只展示
+// 前 5 条，而同一档的 stale_metric 会覆盖多个产品（每个产品几条），按产品 ID
+// 排序时产品 ID 大的断流会被挤出前 5 条——用户看到的首页依旧没有这条告警。
+// 断流是进行中的故障，静默是「已经停了几天」，前者更该先说。
+func adviceRankFreshFailure(a Advice) int {
+	switch a.TitleCode {
+	case AdvicePullFailure, AdvicePullFailureRepo:
+		return 0
+	}
+	if a.TitleCode == AdviceMetricPullFailing {
+		return 0
+	}
+	if a.TitleCode == AdviceMetricStale {
+		// 体检按 pull_failing 报出的 stale 与告警表同一事实，一起排前。
+		reason, _ := a.Params["reason"].(string)
+		if reason == StaleReasonPullFailing {
+			return 0
+		}
+	}
+	return 1
+}
+
+// adviceAgeCN 把 params 里的 age_hours 渲染成「2 天」「5 小时」这类中文短语。
+// 没有这个参数（旧数据或未上报）时返回空串，句子里就只说「一直没送来新数据」。
+func adviceAgeCN(a Advice) string {
+	if a.Params == nil {
+		return ""
+	}
+	hours, ok := a.Params["age_hours"].(float64)
+	if !ok || hours <= 0 {
+		return ""
+	}
+	switch {
+	case hours < 1:
+		return fmt.Sprintf(" %d 分钟", int(hours*60))
+	case hours < 24:
+		return fmt.Sprintf(" %d 小时", int(hours))
+	default:
+		return fmt.Sprintf(" %d 天", int(hours/24))
+	}
 }
 
 // adviceDays 取出建议里的「还有几天」参数，没有时返回一个很大的数（排后面）。

@@ -227,6 +227,14 @@ func (s *TaskExecutorService) executeGitHubSyncTask(task *models.ScheduledTask) 
 			errorCount++
 			errors = append(errors, fmt.Sprintf("同步GitHub仓库 %s 失败: %v", product.GithubRepo, err))
 
+			// 仓库级告警：一个仓库坏掉时该产品的 GitHub 指标全部停更，按产品记一条。
+			ReportPullFailureBestEffort(database.DB, PullFailureEvent{
+				ProductID: productID,
+				Source:    models.PullSourceGitHubSync,
+				Repo:      product.GithubRepo,
+				Err:       err,
+			})
+
 			// 记录仓库级别的错误日志
 			s.recordDetailedTaskLog(task.ID, "error",
 				fmt.Sprintf("仓库 %s: 同步失败", product.GithubRepo),
@@ -234,6 +242,13 @@ func (s *TaskExecutorService) executeGitHubSyncTask(task *models.ScheduledTask) 
 				repoStartTime, time.Now())
 			continue
 		}
+
+		// 同步成功：若该产品此前处于「同步连续失败」告警，这里写「已恢复」并闭环。
+		ReportPullSuccessBestEffort(database.DB, PullFailureEvent{
+			ProductID: productID,
+			Source:    models.PullSourceGitHubSync,
+			Repo:      product.GithubRepo,
+		})
 
 		// 统计当前仓库的指标处理结果
 		repoSuccessCount := 0
@@ -402,6 +417,15 @@ func (s *TaskExecutorService) processPullMetricsConcurrently(metrics []models.Me
 					success = false
 					errorMsg = err.Error()
 					log.Printf("拉取指标 %s(ID:%d) 失败: %v", metric.Name, metric.ID, err)
+					// 失败进站内信：连续 3 次或数据源明确报错才报，按 24h 去重。
+					// 包在 goroutine 里，钩子内部只写库不做网络请求，不会拖慢其它指标。
+					ReportPullFailureBestEffort(database.DB, PullFailureEvent{
+						ProductID:  metric.ProductID,
+						MetricID:   metric.ID,
+						MetricName: metric.Name,
+						Source:     models.PullSourceHttpPull,
+						Err:        err,
+					})
 				} else {
 					// 更新最后拉取时间
 					metric.LastPullAt = &now
@@ -409,6 +433,13 @@ func (s *TaskExecutorService) processPullMetricsConcurrently(metrics []models.Me
 						log.Printf("更新指标 %s(ID:%d) 最后拉取时间失败: %v", metric.Name, metric.ID, err)
 					}
 					log.Printf("成功拉取指标 %s(ID:%d)", metric.Name, metric.ID)
+					// 成功也记：处于告警状态的拉取恢复后要写「已恢复」并闭环旧告警。
+					ReportPullSuccessBestEffort(database.DB, PullFailureEvent{
+						ProductID:  metric.ProductID,
+						MetricID:   metric.ID,
+						MetricName: metric.Name,
+						Source:     models.PullSourceHttpPull,
+					})
 				}
 
 				resultChan <- struct {

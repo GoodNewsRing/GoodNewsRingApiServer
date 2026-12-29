@@ -167,6 +167,10 @@ func (h *MetricHandler) GetProductDashboardMetrics(c *gin.Context) {
 
 	// 转换为大屏监控需要的格式
 	dashboardMetrics := make([]map[string]interface{}, 0)
+	// 同一个响应里所有指标共用一个 now：否则一次请求会出现两个基准时刻，
+	// 「3 小时前」和「3.1 小时前」并排出现，看起来像两套口径。
+	now := time.Now()
+	freshnessItems := make([]services.MetricFreshness, 0, len(metrics))
 	for _, metric := range metrics {
 		dashboardMetric := map[string]interface{}{
 			"id":   metric.ID,
@@ -178,11 +182,14 @@ func (h *MetricHandler) GetProductDashboardMetrics(c *gin.Context) {
 			"target_date":  metric.TargetDate,
 		}
 
+		var lastReportAt *time.Time
 		// 如果有最新报告数据，添加数值和变化信息
 		if len(metric.Reports) > 0 {
 			latestReport := metric.Reports[0]
 			dashboardMetric["value"] = latestReport.Value
 			dashboardMetric["change"] = latestReport.Change
+			at := latestReport.CreatedAt
+			lastReportAt = &at
 			if latestReport.Change > 0 {
 				dashboardMetric["changeType"] = "increase"
 			} else if latestReport.Change < 0 {
@@ -196,6 +203,13 @@ func (h *MetricHandler) GetProductDashboardMetrics(c *gin.Context) {
 			dashboardMetric["change"] = 0
 			dashboardMetric["changeType"] = "increase"
 		}
+		// 时效：这块屏上的数字是不是「现在的」。以前只给值不给时间，
+		// 06-22 的数字和刚刚的数字长得一模一样，会议室里的人却以为在看实时。
+		// 从未上报时 ComputeFreshness(nil) 直接给出 stale=true / level=never：
+		// 一个从没出现过数字的指标，屏上显示的任何值都不是现状。
+		freshness := services.ComputeFreshness(lastReportAt, now)
+		dashboardMetric["freshness"] = freshness
+		freshnessItems = append(freshnessItems, freshness)
 		if metric.TargetValue > 0 {
 			current, _ := dashboardMetric["value"].(float64)
 			dashboardMetric["progress_percent"] = calculateTargetProgress(current, metric.TargetValue)
@@ -213,6 +227,9 @@ func (h *MetricHandler) GetProductDashboardMetrics(c *gin.Context) {
 			"github_repo": product.GithubRepo,
 		},
 		"metrics": dashboardMetrics,
+		// 整块屏的时效汇总：大屏顶部要一句话说清楚「这块屏上 N 个指标有几个已经 X 天没更新」，
+		// 而不是让观众逐个卡片去读小字。
+		"freshness": services.SummarizeFreshness(freshnessItems),
 	})
 }
 

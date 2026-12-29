@@ -59,7 +59,10 @@ type MetricTrendPoint struct {
 	Change       float64   `json:"change"`
 	HasData      bool      `json:"has_data"`
 	LastReportAt time.Time `json:"last_report_at"`
-	Spark        []float64 `json:"spark"` // 最近 N 次上报的值，按时间升序
+	// Freshness 与 last_report_at 冗余但有用：前端不必自己算阈值，
+	// 陈旧判定只有一个后端口径（24 小时），首页和大屏说同一句话。
+	Freshness *services.MetricFreshness `json:"freshness"`
+	Spark     []float64                 `json:"spark"` // 最近 N 次上报的值，按时间升序
 }
 
 // TodayEventSummary 今日事件汇总（按产品）。
@@ -149,6 +152,8 @@ func (h *WorkbenchHandler) GetOverview(c *gin.Context) {
 		MetricTrends: make([]MetricTrendPoint, 0, len(products)),
 	}
 	todayStart := startOfWorkbenchDay(time.Now())
+	// 所有指标共用一个 now：一次请求里不能出现两个「现在」。
+	now := time.Now()
 
 	for _, p := range products {
 		wp := WorkbenchProduct{
@@ -157,9 +162,22 @@ func (h *WorkbenchHandler) GetOverview(c *gin.Context) {
 		}
 
 		// 指标趋势：每个指标取最近 sparkLimit 次上报。
+		// 「有指标但一条上报都没有」不再整卡消失（见下方 append）：首页若只剩空态，
+		// 用户根本看不到「这个指标从来没被数据喂过」。
 		for _, m := range p.Metrics {
 			reports, err := h.metricService.GetMetricHistory(m.ID, 30)
-			if err != nil || len(reports) == 0 {
+			if err != nil {
+				continue
+			}
+			if len(reports) == 0 {
+				// 从未上报：卡片仍在，但标明 never，前端渲染成「接入后还没有数据」。
+				f := services.ComputeFreshness(nil, now)
+				out.MetricTrends = append(out.MetricTrends, MetricTrendPoint{
+					MetricID: m.ID, MetricName: m.Name,
+					ProductID: p.ID, ProductName: p.Name, Unit: m.Unit,
+					HasData: false, Freshness: &f,
+					Spark: []float64{},
+				})
 				continue
 			}
 			latest := reports[len(reports)-1]
@@ -171,11 +189,13 @@ func (h *WorkbenchHandler) GetOverview(c *gin.Context) {
 			for _, r := range spark {
 				points = append(points, r.Value)
 			}
+			f := services.ComputeFreshness(&latest.CreatedAt, now)
 			out.MetricTrends = append(out.MetricTrends, MetricTrendPoint{
 				MetricID: m.ID, MetricName: m.Name,
 				ProductID: p.ID, ProductName: p.Name, Unit: m.Unit,
 				CurrentValue: latest.Value, Change: latest.Change,
-				HasData: true, LastReportAt: latest.CreatedAt, Spark: points,
+				HasData: true, LastReportAt: latest.CreatedAt,
+				Freshness: &f, Spark: points,
 			})
 			if wp.LastReportAt == nil || latest.CreatedAt.After(*wp.LastReportAt) {
 				t := latest.CreatedAt
@@ -236,8 +256,14 @@ func (h *WorkbenchHandler) GetOverview(c *gin.Context) {
 	}
 
 	// 趋势按最近上报时间倒序，让刚动过的指标排在最前。
+	// 从未上报的排最后（零时间），它们不该挤掉今天刚上报过的指标；
+	// 但同档内仍保留：首页要靠它们说出「这几个指标接入后一直是空的」。
 	sort.Slice(out.MetricTrends, func(i, j int) bool {
-		return out.MetricTrends[i].LastReportAt.After(out.MetricTrends[j].LastReportAt)
+		ai, aj := out.MetricTrends[i], out.MetricTrends[j]
+		if ai.HasData != aj.HasData {
+			return ai.HasData
+		}
+		return ai.LastReportAt.After(aj.LastReportAt)
 	})
 	if len(out.MetricTrends) > 8 {
 		out.MetricTrends = out.MetricTrends[:8]

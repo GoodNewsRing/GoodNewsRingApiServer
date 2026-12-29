@@ -1509,3 +1509,84 @@ func TestH2GetProductMetricsHistoryDaysFallback(t *testing.T) {
 	h.GetProductMetricsHistory(c)
 	h2ExpectStatus(t, w, http.StatusOK)
 }
+
+// TestH2GetProductDashboardMetricsFreshness 覆盖大屏的数据时效：
+// 一条 3 天前的上报必须被标成 stale（age_hours ≥ 24），一条刚刚的上报是 fresh；
+// 整块屏的汇总要数出陈旧数量与最老的一条，且响应不含任何越权字段。
+func TestH2GetProductDashboardMetricsFreshness(t *testing.T) {
+	db := setupTestDBForH2(t)
+	owner := h2CreateUser(t, db, "gdm-fresh", "gdmfresh@example.com")
+	product := h2CreateProduct(t, db, owner, "gdm-fresh-prod")
+	old := h2CreateMetric(t, db, product.ID, "old_stars", "custom", "")
+	recent := h2CreateMetric(t, db, product.ID, "recent_stars", "custom", "")
+
+	threeDaysAgo := time.Now().Add(-72 * time.Hour)
+	if err := db.Create(&models.MetricReport{
+		MetricID: old.ID, ProductID: product.ID, UserID: owner.ID,
+		Value: 100, Change: 3, CreatedAt: threeDaysAgo,
+	}).Error; err != nil {
+		t.Fatalf("create old report: %v", err)
+	}
+	if err := db.Create(&models.MetricReport{
+		MetricID: recent.ID, ProductID: product.ID, UserID: owner.ID,
+		Value: 200, Change: 4, CreatedAt: time.Now().Add(-10 * time.Minute),
+	}).Error; err != nil {
+		t.Fatalf("create recent report: %v", err)
+	}
+
+	h := NewMetricHandler()
+	c, w := h2NewContext("GET", "/api/products/1/dashboard")
+	h2SetParams(c, "id", h2UintStr(product.ID))
+	h.GetProductDashboardMetrics(c)
+	h2ExpectStatus(t, w, http.StatusOK)
+	body := h2Decode(t, w)
+
+	metrics := body["metrics"].([]interface{})
+	if len(metrics) != 2 {
+		t.Fatalf("expected 2 metrics, got %d", len(metrics))
+	}
+	for _, raw := range metrics {
+		m := raw.(map[string]interface{})
+		f, ok := m["freshness"].(map[string]interface{})
+		if !ok {
+			t.Fatalf("metric %v missing freshness", m["id"])
+		}
+		if m["id"].(float64) == float64(old.ID) {
+			if f["level"] != "stale" || f["stale"] != true {
+				t.Fatalf("old metric must be stale, got %v", f)
+			}
+			if f["age_hours"].(float64) < 71 || f["age_hours"].(float64) > 73 {
+				t.Fatalf("old metric age hours = %v, want ~72", f["age_hours"])
+			}
+		}
+		if _, exists := f["last_report_at"]; !exists {
+			t.Fatalf("freshness must carry last_report_at, got %v", f)
+		}
+	}
+
+	summary := body["freshness"].(map[string]interface{})
+	if summary["total"].(float64) != 2 || summary["stale_count"].(float64) != 1 {
+		t.Fatalf("summary wrong: %v", summary)
+	}
+	worst := summary["worst"].(map[string]interface{})
+	if worst["level"] != "stale" {
+		t.Fatalf("worst must be the stale one, got %v", worst)
+	}
+
+	// 没上报过的指标：不冒充 0，level=never。
+	h2b := setupTestDBForH2(t)
+	owner2 := h2CreateUser(t, h2b, "gdm-never", "gdmnever@example.com")
+	prod2 := h2CreateProduct(t, h2b, owner2, "gdm-never-prod")
+	h2CreateMetric(t, h2b, prod2.ID, "never_reported", "custom", "")
+	h2 := NewMetricHandler()
+	c2, w2 := h2NewContext("GET", "/api/products/1/dashboard")
+	h2SetParams(c2, "id", h2UintStr(prod2.ID))
+	h2.GetProductDashboardMetrics(c2)
+	h2ExpectStatus(t, w2, http.StatusOK)
+	body2 := h2Decode(t, w2)
+	m2 := body2["metrics"].([]interface{})[0].(map[string]interface{})
+	f2 := m2["freshness"].(map[string]interface{})
+	if f2["level"] != "never" || f2["never_reported"] != true {
+		t.Fatalf("never reported metric freshness wrong: %v", f2)
+	}
+}

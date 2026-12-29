@@ -43,7 +43,8 @@ func (h *NotificationRecordHandler) GetNotificationRecords(c *gin.Context) {
 
 	// 解析过滤参数
 	filter := &services.RecordFilter{
-		Status: c.Query("status"),
+		Status:  c.Query("status"),
+		Trigger: c.Query("trigger"),
 	}
 
 	// 解析时间范围

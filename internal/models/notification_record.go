@@ -50,6 +50,10 @@ func (NotificationRecord) TableName() string {
 const (
 	NotificationTriggerMetric = "metric" // 真实指标变化触发
 	NotificationTriggerManual = "manual" // 用户手动测试（仅用于可用性判定，不占用指标外键）
+	// NotificationTriggerDigest 是「每日摘要已送达」的独立事实记录。
+	// 它与 metric 一样是真实发送成功（参与可用性判定），但能按 trigger 单独查询，
+	// 不再借用「手动测试」冒充渠道验证。
+	NotificationTriggerDigest = "digest" // 每日摘要发送成功
 )
 
 // IsRetryable 判断是否可以重试

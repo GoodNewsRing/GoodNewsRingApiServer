@@ -218,7 +218,7 @@ func TestHttpPullService_FetchDataFromAPI(t *testing.T) {
 				w.WriteHeader(http.StatusInternalServerError)
 				_, _ = w.Write([]byte("boom"))
 			},
-			wantErr: "API返回错误状态: 500",
+			wantErr: "数据源返回错误状态 500",
 		},
 		{
 			name: "empty body",

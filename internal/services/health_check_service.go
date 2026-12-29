@@ -1,7 +1,9 @@
 package services
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
@@ -45,6 +47,12 @@ type HealthIssue struct {
 	// 用户要知道「是哪一条提醒」才改得动，建议与进阶清单都要说清提醒名。
 	AlertID   uint   `json:"alert_id,omitempty"`
 	AlertName string `json:"alert_name,omitempty"`
+	// Reason / LastReportAt / AgeHours 只在 stale_metric 上填：同样是「没有新数据」，
+	// 从没接上、拉取失败、静默三种原因对用户的下一步完全不同（见 JudgeStaleReason）。
+	// 这三个字段也是建议卡与日报区分原因的输入，不能只留在 Message 中文里。
+	Reason       string     `json:"reason,omitempty"`
+	LastReportAt *time.Time `json:"last_report_at,omitempty"`
+	AgeHours     *float64   `json:"age_hours,omitempty"`
 	// FixPath 是前端可直接跳转的修复入口（相对路径）。
 	FixPath string `json:"fix_path,omitempty"`
 }
@@ -56,7 +64,7 @@ const (
 	HealthUntestedChannel   = "untested_channel"    // 渠道从未测试过
 	HealthBrokenChannel     = "broken_channel"      // 渠道最近发送失败
 	HealthZeroCooldown      = "zero_cooldown"       // 提醒无静默期（高频同步下会刷屏）
-	HealthStaleMetric       = "stale_metric"        // 指标 7 天没有数据
+	HealthStaleMetric       = "stale_metric"        // 指标超过 24 小时没有新数据
 	HealthRepoWithoutMetric = "repo_without_metric" // 绑了仓库但没有 GitHub 指标
 )
 
@@ -82,6 +90,7 @@ func (s *HealthCheckService) CheckProduct(productID, userID uint) (*HealthReport
 	}
 
 	alertCountByMetric := map[uint]int{}
+	now := time.Now()
 	for _, m := range metrics {
 		alerts, err := s.alert.GetAlertsByMetricID(m.ID)
 		if err != nil {
@@ -107,25 +116,45 @@ func (s *HealthCheckService) CheckProduct(productID, userID uint) (*HealthReport
 		}
 		alertCountByMetric[m.ID] = enabled
 
-		// 指标长期无数据：配了也等于没接。
+		// 指标超过 24 小时没有新数据：配了不等于在冒烟。
+		// 判定阈值与三个界面同一口径（MetricStaleThreshold），原因由 JudgeStaleReason
+		// 给出——从没接上 / 接了但拉不回来 / 曾经有数最近静默，修法不同。
 		var latest models.MetricReport
-		if err := database.DB.Where("metric_id = ?", m.ID).
-			Order("created_at DESC, id DESC").First(&latest).Error; err != nil {
-			report.Issues = append(report.Issues, HealthIssue{
-				Code: HealthStaleMetric, Level: "info",
-				Message:   fmt.Sprintf("「%s」从来没有上报过数据", m.Name),
+		var freshness MetricFreshness
+		neverReported := database.DB.Where("metric_id = ?", m.ID).
+			Order("created_at DESC, id DESC").First(&latest).Error != nil
+		if neverReported {
+			freshness = ComputeFreshness(nil, now)
+		} else {
+			freshness = ComputeFreshness(&latest.CreatedAt, now)
+		}
+		if freshness.Stale {
+			src := s.sourceHealthOf(m, neverReported, now)
+			reason := JudgeStaleReason(freshness, src)
+			issue := HealthIssue{
+				Code: HealthStaleMetric, Level: staleIssueLevel(reason, m),
 				ProductID: product.ID, ProductName: product.Name,
 				MetricID: m.ID, MetricName: m.Name,
-				FixPath: fmt.Sprintf("/products/%d/metrics/%d", product.ID, m.ID),
-			})
-		} else if time.Since(latest.CreatedAt) > 7*24*time.Hour {
-			report.Issues = append(report.Issues, HealthIssue{
-				Code: HealthStaleMetric, Level: "info",
-				Message:   fmt.Sprintf("「%s」最近 7 天没有新数据，可能是拉取或上报断了", m.Name),
-				ProductID: product.ID, ProductName: product.Name,
-				MetricID: m.ID, MetricName: m.Name,
-				FixPath: fmt.Sprintf("/products/%d/metrics/%d", product.ID, m.ID),
-			})
+				Reason:       reason,
+				LastReportAt: freshness.LastReportAt,
+				AgeHours:     freshness.AgeHours,
+				FixPath:      staleFixPath(product.ID, m, reason),
+			}
+			switch reason {
+			case StaleReasonNeverReported:
+				issue.Message = fmt.Sprintf("「%s」从来没有上报过数据，大屏上的数字不是现状", m.Name)
+			case StaleReasonPullFailing:
+				// 从没成功过的拉取指标说「停在很久」很别扭：它压根没动过。
+				if freshness.AgeHours == nil {
+					issue.Message = fmt.Sprintf("「%s」配了自动拉取/推送，但一次都没成功过，大屏上一直没有数字", m.Name)
+				} else {
+					issue.Message = fmt.Sprintf("「%s」的数据源一直没送来新数据（自动拉取或推送失败），大屏上的数字停在 %s",
+						m.Name, freshnessAgeCN(freshness))
+				}
+			default:
+				issue.Message = fmt.Sprintf("「%s」已经 %s 没有新数据，可能是上报断了", m.Name, freshnessAgeCN(freshness))
+			}
+			report.Issues = append(report.Issues, issue)
 		}
 		if m.Enabled && alertCountByMetric[m.ID] == 0 {
 			report.Issues = append(report.Issues, HealthIssue{
@@ -225,6 +254,80 @@ func (s *HealthCheckService) CheckProduct(productID, userID uint) (*HealthReport
 	}
 	report.Score = score
 	return report, nil
+}
+
+// staleIssueLevel 决定这条断流问题算 warn 还是 info。
+//
+// 只有「配置上本应持续产生数据、实际却一直没产生」的指标升 warn：自动拉取却从来没
+// 成功过、Push 模式却从来没收到过。自定义/按天上报的指标在 24 小时边缘停留是正常的
+// （昨天没新用户就真的没有新数据），把它们升成 warn 会让体检天天报警，反而训练用户
+// 忽略它——恒真的告警等于没有告警。
+func staleIssueLevel(reason string, m models.Metric) string {
+	if reason == StaleReasonNeverReported {
+		return "info"
+	}
+	if reason == StaleReasonPullFailing {
+		cfg := pullConfigOf(m)
+		if cfg.Mode == "pull" || strings.HasPrefix(m.Type, "github_") {
+			return "warn"
+		}
+	}
+	return "info"
+}
+
+// staleFixPath 给出「断流」这条问题的修复入口。
+//
+// never_reported 要去配接入（指标详情页），pull_failing 要去查/改拉取配置（编辑页），
+// silent_gap 则先看清楚最后一次是什么时候（详情页的曲线与日志）。
+func staleFixPath(productID uint, m models.Metric, reason string) string {
+	if reason == StaleReasonPullFailing {
+		return fmt.Sprintf("/products/%d/metrics/%d/edit", productID, m.ID)
+	}
+	return fmt.Sprintf("/products/%d/metrics/%d", productID, m.ID)
+}
+
+// freshnessAgeCN 把时效描述渲染成「多久前」的中文短语，供体检 Message 使用。
+// 前端按 freshness 自己本地化；这里只是给 Message 一个人能读懂的量词。
+func freshnessAgeCN(f MetricFreshness) string {
+	if f.AgeHours == nil {
+		return "很久"
+	}
+	hours := *f.AgeHours
+	switch {
+	case hours < 1:
+		return fmt.Sprintf("%d 分钟", int(hours*60))
+	case hours < 24:
+		return fmt.Sprintf("%d 小时", int(hours))
+	default:
+		return fmt.Sprintf("%d 天", int(hours/24))
+	}
+}
+
+// pullConfigOf 解析指标的自动拉取配置（mode 与拉取间隔）。解析失败按「非自动拉取」处理。
+func pullConfigOf(m models.Metric) HttpPullConfig {
+	var cfg HttpPullConfig
+	if m.Config != "" {
+		_ = json.Unmarshal([]byte(m.Config), &cfg)
+	}
+	return cfg
+}
+
+// sourceHealthOf 从库里取「这个指标的数据源头」事实，交给 JudgeStaleReason 判定。
+func (s *HealthCheckService) sourceHealthOf(m models.Metric, neverReported bool, now time.Time) MetricSourceHealth {
+	cfg := pullConfigOf(m)
+	interval := time.Duration(0)
+	if cfg.Mode == "pull" {
+		if d, err := NewHttpPullService().ParsePullInterval(cfg.PullInterval); err == nil {
+			interval = d
+		}
+	}
+	return MetricSourceHealth{
+		Now:              now,
+		AutoPulled:       cfg.Mode == "pull" || strings.HasPrefix(m.Type, "github_"),
+		PullInterval:     interval,
+		LastPullAt:       m.LastPullAt,
+		PushWithoutInput: neverReported && cfg.Mode == "push" && !strings.HasPrefix(m.Type, "github_"),
+	}
 }
 
 // productNotificationsOf 读取产品的全部通知配置（只读，不做归属校验：

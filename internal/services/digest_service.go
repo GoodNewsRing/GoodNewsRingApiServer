@@ -52,8 +52,32 @@ type DigestResult struct {
 	SuppressedEvents  int    `json:"suppressed_events"`
 	BrokenChannels    int    `json:"broken_channels"`
 	MilestonesCrossed int    `json:"milestones_crossed"` // 昨天跨过的里程碑总数
-	Delivered         bool   `json:"delivered"`
-	DeliveryError     string `json:"delivery_error,omitempty"`
+	// StaleMetrics 是「昨天没有一条新上报、但屏幕上还挂着一个旧数字」的指标数。
+	// 它们不出现变化行，若日报也不提，用户会读成「昨天什么都没发生」——
+	// 实际可能是数据源断了，只是因为没超过 24 小时体检才没报。
+	StaleMetrics int `json:"stale_metrics"`
+	// Stale 是这些指标的逐条事实：谁、多久没新数、是断流还是只是没变化。
+	Stale []DigestStaleLine `json:"stale,omitempty"`
+	// DigestRecords 是本次发送写下的独立事实记录数（每个渠道一条，trigger=digest）。
+	DigestRecords int    `json:"digest_records"`
+	Delivered     bool   `json:"delivered"`
+	DeliveryError string `json:"delivery_error,omitempty"`
+}
+
+// DigestStaleLine 是日报 stale 段里的一行：某个指标昨天没有新数据，以及原因。
+//
+// Reason 用与体检/建议同一套机器码（never_reported / pull_failing / silent_gap），
+// 由前端本地化。判定走 JudgeStaleReason + sourceHealthOf，保证同一个指标在日报、
+// 首页、体检里说的是同一件事——三处各写一句中文就会互相矛盾。
+type DigestStaleLine struct {
+	MetricID uint     `json:"metric_id"`
+	Name     string   `json:"name"`
+	Reason   string   `json:"reason"`
+	Unit     string   `json:"unit,omitempty"`
+	AgeHours *float64 `json:"age_hours"`
+	FixPath  string   `json:"fix_path"`
+	// Note 是给日报正文用的一句中文（与体检 Message 同口径），不是最终给用户的唯一文案。
+	Note string `json:"note"`
 }
 
 // metricDigestLine 是摘要里的一行指标变化。
@@ -91,9 +115,15 @@ func (s *DigestService) BuildDigest(productID uint, now time.Time) (*DigestResul
 	var metrics []models.Metric
 	database.DB.Where("product_id = ? AND enabled = ?", product.ID, true).Find(&metrics)
 	lines := make([]metricDigestLine, 0, len(metrics))
+	var staleLines []DigestStaleLine
 	for _, m := range metrics {
 		last, before, ok := s.metricValuesAround(m.ID, dayStart)
 		if !ok {
+			// 昨天没有新上报。绝不能像以前一样直接 continue：用户看到日报里
+			// 没有这个指标，会读成「昨天什么都没发生」，实际可能是数据源断了。
+			// 逐条给出原因（断流 / 没变化 / 从没接上），让用户自己判断要不要去修。
+			staleLines = append(staleLines, s.digestStaleLineOf(m, product, now))
+			res.StaleMetrics++
 			continue
 		}
 		line := metricDigestLine{Name: m.Name, Old: before, New: last, Unit: m.Unit, Change: last - before}
@@ -138,6 +168,7 @@ func (s *DigestService) BuildDigest(productID uint, now time.Time) (*DigestResul
 		}
 	}
 
+	res.Stale = staleLines
 	res.Title = fmt.Sprintf("📊 %s 昨日摘要", product.Name)
 	// 动量与建议段走与首页/AI 相同的服务（BuildMomentum / BuildToday），
 	// 保证「同一份结论」而不是日报自己再算一遍。
@@ -146,6 +177,62 @@ func (s *DigestService) BuildDigest(productID uint, now time.Time) (*DigestResul
 		s.digestAdviceSection(product.ID, product.OwnerID, now),
 	)
 	return res, nil
+}
+
+// digestStaleLineOf 为「昨天没有新上报」的指标给出逐条事实与原因。
+//
+// 原因判定复用体检的同一套事实与判定函数（sourceHealthOf + JudgeStaleReason）：
+// 日报说「断了」、体检说「没变化」，用户就不知道该信谁。取最后一次上报时间算
+// 距今天数；从未上报时 AgeHours 为 nil，前端应说「还没接上」而不是「很久以前」。
+func (s *DigestService) digestStaleLineOf(m models.Metric, product models.Product, now time.Time) DigestStaleLine {
+	var latest models.MetricReport
+	neverReported := database.DB.Where("metric_id = ?", m.ID).
+		Order("created_at DESC, id DESC").First(&latest).Error != nil
+	var freshness MetricFreshness
+	if neverReported {
+		freshness = ComputeFreshness(nil, now)
+	} else {
+		freshness = ComputeFreshness(&latest.CreatedAt, now)
+	}
+	// HealthCheckService 的 sourceHealthOf 只读 m 与 now，不依赖 service 内部状态，
+	// 这里直接用一个零值实例复用它的判定，避免两处各写一遍拉取配置解析。
+	reason := JudgeStaleReason(freshness, NewHealthCheckService().sourceHealthOf(m, neverReported, now))
+	return DigestStaleLine{
+		MetricID: m.ID,
+		Name:     m.Name,
+		Reason:   reason,
+		Unit:     m.Unit,
+		AgeHours: freshness.AgeHours,
+		FixPath:  staleFixPath(product.ID, m, reason),
+		Note:     digestStaleNote(m.Name, reason, freshness),
+	}
+}
+
+// digestStaleNote 把 stale 事实说成一句完整的话，措辞与体检的 Message 对齐。
+//
+// 三种原因必须说三件事：没接上 / 拉不回来 / 有数但昨天没有。每一句都要能独立
+// 读完（「数字停在 1 小时」这种半句话在真机预览里读起来像截断了），所以量词
+// 在这里补全，renderDigestBody 只负责加「· 」前缀。
+func digestStaleNote(name, reason string, f MetricFreshness) string {
+	switch reason {
+	case StaleReasonNeverReported:
+		return fmt.Sprintf("「%s」还没有接过数据，大屏上的数字不是现状", name)
+	case StaleReasonPullFailing:
+		if f.AgeHours == nil {
+			return fmt.Sprintf("「%s」配了自动拉取，但一次都没成功过，大屏上一直没有数字", name)
+		}
+		// 「停在 …前」要读成「停在 1 小时前的那条数据」，不是「停在 1 小时」。
+		return fmt.Sprintf("「%s」的数据源一直没送来新数据（自动拉取或推送失败），大屏上的数字还是 %s前的",
+			name, freshnessAgeCN(f))
+	default:
+		if f.AgeHours == nil {
+			return fmt.Sprintf("「%s」昨天没有新数据", name)
+		}
+		// silent_gap 不一定是坏事：按天/按事件上报的指标昨天可能真的没变化。
+		// 说成「断了」会让用户去修一个没坏的东西，所以末尾给出另一种可能。
+		return fmt.Sprintf("「%s」昨天没有新数据（最后一条在 %s前）——也可能只是昨天真的没有变化",
+			name, freshnessAgeCN(f))
+	}
 }
 
 // digestMomentumSection 用与首页动量卡同一个 MomentumService 算出本产品的动量事实。
@@ -258,6 +345,14 @@ func (s *DigestService) renderDigestBody(productName string, lines []metricDiges
 			for _, ms := range l.Milestones {
 				b.WriteString(fmt.Sprintf("  🎉 突破 %s%s 里程碑！\n", models.FormatMilestoneNumber(ms), l.Unit))
 			}
+		}
+	}
+	// 昨天没有新数据的指标：不能沉默。否则「变化行里没有它」会被读成「没有变化」，
+	// 而其中可能有一条已经断流了。按原因措辞，让用户知道该去接数据还是去修数据源。
+	if len(res.Stale) > 0 {
+		b.WriteString(fmt.Sprintf("\n昨天没有新数据的指标（%d 个）：\n", len(res.Stale)))
+		for _, s := range res.Stale {
+			b.WriteString("· " + s.Note + "\n")
 		}
 	}
 	b.WriteString(fmt.Sprintf("\n昨日触发了 %d 次提醒", res.TriggeredEvents))
@@ -378,15 +473,29 @@ func (s *DigestService) SendDigestForProduct(productID uint, now time.Time) (*Di
 
 	var firstErr error
 	for i := range targets {
-		if err := s.notifier.SendNotification(&targets[i], res.Title, res.Content); err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			log.Printf("[DIGEST] 产品 %d 摘要发送失败（渠道 %d）: %v", productID, targets[i].ID, err)
-			continue
+		sendErr := s.notifier.SendNotification(&targets[i], res.Title, res.Content)
+		if sendErr != nil && firstErr == nil {
+			firstErr = sendErr
 		}
-		res.Delivered = true
-		_ = s.records.RecordManualTest(targets[i].ID, nil)
+		if sendErr == nil {
+			res.Delivered = true
+		}
+		// 每个渠道都要留一条**独立事实**，成功/失败都留，而不是冒充「手动测试成功」。
+		//
+		// 旧实现调 RecordManualTest：DetermineAvailability 会把「昨晚日报发了」
+		// 读成「渠道刚被手动验证过」→ 可用性变成 verified，而「每日摘要到底发没发」
+		// 在通知记录里完全查不到。改成写 trigger=digest 的发送记录：
+		// 它同样是「真实送达」的证据（可参与可用性判定），又能按 trigger 单独查询，
+		// 用户打开通知记录就能看到「昨晚 09:00 日报已发送」——失败的渠道则是
+		// 「昨晚日报没送到」加具体原因。
+		if err := s.records.RecordDigestSend(targets[i].ID, res.Title, res.Content, sendErr); err != nil {
+			log.Printf("[DIGEST] 写入摘要发送记录失败（渠道 %d）: %v", targets[i].ID, err)
+		} else {
+			res.DigestRecords++
+		}
+		if sendErr != nil {
+			log.Printf("[DIGEST] 产品 %d 摘要发送失败（渠道 %d）: %v", productID, targets[i].ID, sendErr)
+		}
 	}
 	if firstErr != nil && !res.Delivered {
 		res.DeliveryError = firstErr.Error()

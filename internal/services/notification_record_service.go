@@ -52,6 +52,9 @@ type RecordFilter struct {
 	Status    string     // 状态过滤
 	StartTime *time.Time // 开始时间
 	EndTime   *time.Time // 结束时间
+	// Trigger 按来源过滤：metric（指标触发）/ digest（每日摘要）/ manual（手动测试）。
+	// 用户要看「昨晚日报到底发了没」时只需要传 digest。
+	Trigger string
 }
 
 // GetRecordsByConfigID 获取配置的通知记录（支持分页和过滤）
@@ -65,6 +68,9 @@ func (s *NotificationRecordService) GetRecordsByConfigID(configID uint, page, pa
 	if filter != nil {
 		if filter.Status != "" {
 			query = query.Where("status = ?", filter.Status)
+		}
+		if filter.Trigger != "" {
+			query = query.Where("trigger = ?", filter.Trigger)
 		}
 		if filter.StartTime != nil {
 			query = query.Where("created_at >= ?", filter.StartTime)
@@ -187,6 +193,39 @@ func (s *NotificationRecordService) RecordManualTest(configID uint, err error) e
 		result.ErrorMessage = err.Error()
 	}
 	return s.db.Create(result).Error
+}
+
+// RecordDigestSend 记录一次「每日摘要已发送」.
+//
+// 写进 notification_records 而不是 notification_test_results：
+//   - 摘要是真实送达，用 status=success 参与可用性判定（与真实触发同权）；
+//   - trigger=digest 把它与指标触发的记录区分开，用户/接口能单独查「昨晚日报发了没」；
+//   - 不再冒充「手动测试成功」，避免 DetermineAvailability 把日报当成渠道验证。
+//
+// MetricID/MetricReportID 必须显式 Omit：表上有 fk_notification_records_metric
+// 外键，模型字段是 uint，零值会被写成 0 而插入失败；跳过这两列让它们落成 NULL。
+//
+// sendErr 非空时写 status=failed：日报没送到也是用户要看见的事实——
+// 只在成功时留记录的话，渠道坏掉的那个早晨，记录页会显示「昨晚没有日报」，
+// 用户会读成「日报没开」，而不是「日报发了但没送到」。
+func (s *NotificationRecordService) RecordDigestSend(configID uint, title, content string, sendErr error) error {
+	payload, err := json.Marshal(map[string]interface{}{"title": title, "content": content})
+	if err != nil {
+		return err
+	}
+	record := &models.NotificationRecord{
+		NotificationConfigID: configID,
+		Status:               models.NotificationStatusSuccess,
+		Trigger:              models.NotificationTriggerDigest,
+		RequestPayload:       string(payload),
+		ResponsePayload:      "每日摘要已送达",
+	}
+	if sendErr != nil {
+		record.Status = models.NotificationStatusFailed
+		record.ResponsePayload = ""
+		record.ErrorMessage = sendErr.Error()
+	}
+	return s.db.Omit("MetricID", "MetricReportID").Create(record).Error
 }
 
 // GetPendingRetries 获取待重试的记录。

@@ -395,3 +395,52 @@ func TestShareSummaryMixed(t *testing.T) {
 		t.Fatalf("summary.params.metrics = %v, want 2", snap.Summary.Params["metrics"])
 	}
 }
+
+// 分享页要对外人诚实：卡片必须带数据时效。三天前的数字在公开页上
+// 不标「3 天前」，读的人会当成今天的现状；从没上报过的指标要标 never。
+func TestShareSnapshotCarriesFreshness(t *testing.T) {
+	db, productID, metricID := shareSetup(t)
+
+	// 成单量：三天前上报过一次。
+	old := time.Now().Add(-72 * time.Hour)
+	if err := db.Create(&models.MetricReport{
+		MetricID: metricID, ProductID: productID, UserID: 1, Value: 1200, CreatedAt: old,
+	}).Error; err != nil {
+		t.Fatalf("create old report: %v", err)
+	}
+	// 另一个指标：从未上报。
+	empty := models.Metric{ProductID: productID, Name: "空指标", Unit: "个", Type: "custom", Enabled: true}
+	if err := db.Create(&empty).Error; err != nil {
+		t.Fatalf("create empty metric: %v", err)
+	}
+
+	svc := NewShareServiceWithDB(db)
+	snap, err := svc.BuildSnapshot(productID)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if len(snap.Metrics) != 2 {
+		t.Fatalf("expected 2 cards, got %d", len(snap.Metrics))
+	}
+
+	var withData, never *ShareMetric
+	for i := range snap.Metrics {
+		if snap.Metrics[i].Name == "成单量" {
+			withData = &snap.Metrics[i]
+		} else {
+			never = &snap.Metrics[i]
+		}
+	}
+	if withData == nil || never == nil {
+		t.Fatalf("missing cards: %+v", snap.Metrics)
+	}
+	if withData.Freshness == nil || !withData.Freshness.Stale || withData.Freshness.Level != FreshnessLevelStale {
+		t.Fatalf("3 天前的卡片必须 stale，got %+v", withData.Freshness)
+	}
+	if withData.Freshness.AgeHours == nil || *withData.Freshness.AgeHours < 71 {
+		t.Fatalf("age hours wrong: %+v", withData.Freshness)
+	}
+	if never.Freshness == nil || never.Freshness.Level != FreshnessLevelNever || !never.Freshness.NeverReported {
+		t.Fatalf("从未上报必须 never，got %+v", never.Freshness)
+	}
+}

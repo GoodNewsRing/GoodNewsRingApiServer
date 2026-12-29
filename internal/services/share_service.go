@@ -83,6 +83,9 @@ type ShareMetric struct {
 	ProgressPercent float64           `json:"progress_percent,omitempty"`
 	Remaining       float64           `json:"remaining,omitempty"`
 	UpdatedAt       *string           `json:"updated_at,omitempty"`
+	// Freshness 说明这个数字是不是「现在的」：分享页是给外人看的，
+	// 一张写着「3 天前」的卡片比一个没有日期的数字诚实得多。
+	Freshness *MetricFreshness `json:"freshness,omitempty"`
 	// Points 是近 30 天按天聚合的走势点（按日期升序，最多 30 个）。
 	// 分享页的价值在于「在涨还是在跌」，一句话结论之外还得给出一条线。
 	// 少于 2 个点时前端不画线——一个点连不成趋势，那是误导。
@@ -164,6 +167,7 @@ func (s *ShareService) BuildSnapshot(productID uint) (*ShareSnapshot, error) {
 	}
 
 	sevenDaysAgo := time.Now().AddDate(0, 0, -7)
+	now := time.Now()
 	for _, m := range metrics {
 		card := ShareMetric{Name: m.Name, Unit: m.Unit, TargetValue: m.TargetValue}
 
@@ -174,6 +178,11 @@ func (s *ShareService) BuildSnapshot(productID uint) (*ShareSnapshot, error) {
 			card.Change = latest.Change
 			ts := latest.CreatedAt.Format(time.RFC3339)
 			card.UpdatedAt = &ts
+			f := ComputeFreshness(&latest.CreatedAt, now)
+			card.Freshness = &f
+		} else {
+			f := ComputeFreshness(nil, now)
+			card.Freshness = &f
 		}
 
 		// 7 天前那一侧的基线：7 天窗口内最早的一条报告。

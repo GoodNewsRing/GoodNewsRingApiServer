@@ -77,7 +77,8 @@ func (s *HttpPullService) PullMetricData(metricID uint) error {
 	// 拉取数据
 	value, err := s.fetchDataFromAPI(config)
 	if err != nil {
-		return fmt.Errorf("拉取API数据失败: %v", err)
+		// %w 而非 %v：外面要 errors.As 认出 PullTargetError / 超时，决定「一次就告警」。
+		return fmt.Errorf("拉取API数据失败: %w", err)
 	}
 
 	// 创建指标报告。
@@ -94,7 +95,7 @@ func (s *HttpPullService) PullMetricData(metricID uint) error {
 	}
 
 	if err := s.metricService.ReportMetric(report); err != nil {
-		return fmt.Errorf("保存指标数据失败: %v", err)
+		return fmt.Errorf("保存指标数据失败: %w", err)
 	}
 
 	return nil
@@ -147,7 +148,7 @@ func (s *HttpPullService) fetchDataFromAPI(config HttpPullConfig) (float64, erro
 	// 发送请求
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("发送HTTP请求失败: %v", err)
+		return 0, fmt.Errorf("发送HTTP请求失败: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -155,13 +156,18 @@ func (s *HttpPullService) fetchDataFromAPI(config HttpPullConfig) (float64, erro
 	if resp.StatusCode != http.StatusOK {
 		// 读取错误响应体以获取更多信息
 		body, _ := io.ReadAll(resp.Body)
-		return 0, fmt.Errorf("API返回错误状态: %d, 响应: %s", resp.StatusCode, string(body))
+		// 用 PullTargetError 而不是普通字符串：目标端明确拒绝（4xx/5xx）一次就
+		// 值得告警，连续 3 次才报会让用户晚十几分钟知道「接口挂了」。
+		return 0, &PullTargetError{
+			StatusCode: resp.StatusCode,
+			Detail:     truncateRunes(string(body), 200),
+		}
 	}
 
 	// 读取响应体
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return 0, fmt.Errorf("读取响应体失败: %v", err)
+		return 0, fmt.Errorf("读取响应体失败: %w", err)
 	}
 
 	// 检查响应体是否为空
@@ -178,7 +184,9 @@ func (s *HttpPullService) fetchDataFromAPI(config HttpPullConfig) (float64, erro
 	// 根据路径提取值
 	value, err := s.extractValueFromResponse(responseData, config.ResponseValuePath)
 	if err != nil {
-		return 0, fmt.Errorf("提取响应值失败: %v, 响应数据: %v", err, responseData)
+		// 响应 200 但取不到配置里的字段：多半是对端改了响应形状或字段名写错，
+		// 不会自愈，按「目标端不满足契约」一次就告警，而不是等连续 3 次。
+		return 0, &PullTargetError{Detail: fmt.Sprintf("提取响应值失败（字段 %s）: %v, 响应数据: %v", config.ResponseValuePath, err, responseData)}
 	}
 
 	return value, nil
