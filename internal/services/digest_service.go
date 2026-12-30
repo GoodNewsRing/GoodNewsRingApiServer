@@ -494,10 +494,22 @@ func (s *DigestService) SendDigestForProduct(productID uint, now time.Time) (*Di
 		// 它同样是「真实送达」的证据（可参与可用性判定），又能按 trigger 单独查询，
 		// 用户打开通知记录就能看到「昨晚 09:00 日报已发送」——失败的渠道则是
 		// 「昨晚日报没送到」加具体原因。
-		if err := s.records.RecordDigestSend(targets[i].ID, res.Title, res.Content, sendErr); err != nil {
-			log.Printf("[DIGEST] 写入摘要发送记录失败（渠道 %d）: %v", targets[i].ID, err)
+		// 日报失败与指标失败走同一条站内信链路：记录先落库（用户能在通知记录里
+		// 看到「昨晚日报没送到」），再用它的 ID 进渠道告警——恢复判断、6h 冷却
+		// 去重、连号统计都依赖这条真实记录。日报没有重试链，失败即终态，
+		// 所以这里必须直接把告警发出去，否则坏掉的渠道只会静默吞掉每天的摘要。
+		rec, recErr := s.records.RecordDigestSend(targets[i].ID, res.Title, res.Content, sendErr)
+		if recErr != nil {
+			log.Printf("[DIGEST] 写入摘要发送记录失败（渠道 %d）: %v", targets[i].ID, recErr)
 		} else {
 			res.DigestRecords++
+			// 本地执行型渠道的日报记录是 local_exec 中性终态，不入告警（NotifyChannelFailure
+			// 入口本身也会按渠道类型拦截），这里只对真正的 failed 记录触发。
+			if rec.Status == models.NotificationStatusFailed {
+				if _, alertErr := NewChannelAlertServiceWithDB(database.DB).NotifyChannelFailure(rec.ID); alertErr != nil {
+					log.Printf("[DIGEST] 日报失败告警写入失败（渠道 %d，记录 %d）: %v", targets[i].ID, rec.ID, alertErr)
+				}
+			}
 		}
 		if sendErr != nil {
 			log.Printf("[DIGEST] 产品 %d 摘要发送失败（渠道 %d）: %v", productID, targets[i].ID, sendErr)

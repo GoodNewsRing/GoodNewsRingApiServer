@@ -31,6 +31,10 @@ type FailureSummary struct {
 	Title          string    `json:"title"`
 	Content        string    `json:"content"`
 	HasEvent       bool      `json:"has_event"`
+	// Trigger 是这条失败记录的来源：metric（某次指标变化没送达）/ digest（某份
+	// 每日摘要没送达）。记录抽屉据此决定说「丢了哪次增长」还是「丢了哪份日报」，
+	// 不必让前端自己从 metric_name 是否为空去猜。
+	Trigger string `json:"trigger"`
 }
 
 // BuildFailureSummary 为一条 failed 记录生成摘要。
@@ -39,6 +43,10 @@ type FailureSummary struct {
 // 「告警少一句细节」远好于「渠道坏了但没人知道」。
 func BuildFailureSummary(db *gorm.DB, record *models.NotificationRecord) *FailureSummary {
 	sum := &FailureSummary{Consecutive: 1, LostCount: 1, FirstFailureAt: record.CreatedAt}
+	sum.Trigger = record.Trigger
+	if sum.Trigger == "" {
+		sum.Trigger = models.NotificationTriggerMetric
+	}
 
 	var notification models.ProductNotification
 	if err := db.Select("id", "product_id", "name", "type").
@@ -152,6 +160,53 @@ func AlertContentWithSummary(channelName string, record *models.NotificationReco
 	return b.String()
 }
 
+// AlertContentForDigest 把「一份日报没送到」折成告警正文。
+//
+// 与指标告警共用入口、去重与连号，但文案不能套增长口径：日报丢的是每天早晨
+// 整份摘要（含昨天的增长、断流、动量与建议），不是某一次指标变化。
+// 首行仍是一眼可读的「渠道 + 连续几次 + 根因」，第二句才说明丢的是哪份日报。
+func AlertContentForDigest(channelName string, record *models.NotificationRecord, sum *FailureSummary) string {
+	errMsg := record.ErrorMessage
+	if errMsg == "" {
+		errMsg = "未知错误"
+	}
+	consecutive := record.RetryCount
+	if sum != nil && sum.Consecutive > 0 {
+		consecutive = sum.Consecutive
+	}
+	if consecutive < 1 {
+		consecutive = 1
+	}
+
+	var b strings.Builder
+	// 与 AlertContentWithSummary 同样的嵌套保护：错误文案可能已带「最近一次错误」。
+	if strings.Contains(errMsg, "最近一次错误") {
+		fmt.Fprintf(&b, "渠道「%s」连续 %d 次没送达「每日摘要」。%s\n", channelName, consecutive, errMsg)
+	} else {
+		fmt.Fprintf(&b, "渠道「%s」连续 %d 次没送达「每日摘要」，最近一次错误：%s。\n", channelName, consecutive, errMsg)
+	}
+	b.WriteString("这次丢的是每日摘要（不是指标触发的通知），里面有你昨天的增长、断流和今天建议。\n")
+
+	var digestTitle string
+	if sum != nil {
+		digestTitle = sum.Title
+	} else {
+		digestTitle, _ = parseRequestPayload(record.RequestPayload)
+	}
+	if strings.TrimSpace(digestTitle) != "" {
+		fmt.Fprintf(&b, "没送到的是这一份：「%s」。\n", digestTitle)
+	}
+
+	if sum != nil && sum.Consecutive > 1 && !sum.FirstFailureAt.IsZero() {
+		fmt.Fprintf(&b, "这 %d 次连续失败从 %s 开始，这几天的每日摘要都没有送达这个渠道。\n",
+			sum.Consecutive, sum.FirstFailureAt.Format("2006-01-02 15:04"))
+	} else {
+		b.WriteString("这意味着今天早晨的摘要没有送到，你不打开记录就不会知道它发失败了。\n")
+	}
+	b.WriteString("请到「产品 - 通知」里检查配置或重新测试。")
+	return b.String()
+}
+
 // countConsecutiveFailures 从本次记录往前数「同渠道 + 同指标」的连续 failed 段，
 // 返回段内条数与最早一条的时间。
 //
@@ -165,7 +220,11 @@ func countConsecutiveFailures(db *gorm.DB, record *models.NotificationRecord) (i
 		// Limit(50) 会把「连续 60 次」数成 50，告警说错量级。
 		Where("created_at >= ? AND created_at <= ?",
 			record.CreatedAt.Add(-failureSummaryLookback), record.CreatedAt)
-	if record.MetricID != 0 {
+	// 按「同类失败」数：日报失败说「连续 N 次」就该是 N 天日报没送到，
+	// 把同渠道的指标失败混进来，用户会以为渠道已经坏了 N 次（其实可能是两件事）。
+	if record.Trigger == models.NotificationTriggerDigest {
+		query = query.Where("trigger = ?", models.NotificationTriggerDigest)
+	} else if record.MetricID != 0 {
 		query = query.Where("metric_id = ?", record.MetricID)
 	}
 	var recent []models.NotificationRecord

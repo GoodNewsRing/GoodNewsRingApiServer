@@ -208,10 +208,12 @@ func (s *NotificationRecordService) RecordManualTest(configID uint, err error) e
 // sendErr 非空时写 status=failed：日报没送到也是用户要看见的事实——
 // 只在成功时留记录的话，渠道坏掉的那个早晨，记录页会显示「昨晚没有日报」，
 // 用户会读成「日报没开」，而不是「日报发了但没送到」。
-func (s *NotificationRecordService) RecordDigestSend(configID uint, title, content string, sendErr error) error {
+// 返回刚写入的记录：日报失败的站内信链路（NotifyChannelFailure）要复用这条记录做
+// 恢复判断、连号统计与去重，调用方拿不到 ID 就只能另起一套，口径必然分叉。
+func (s *NotificationRecordService) RecordDigestSend(configID uint, title, content string, sendErr error) (*models.NotificationRecord, error) {
 	payload, err := json.Marshal(map[string]interface{}{"title": title, "content": content})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	record := &models.NotificationRecord{
 		NotificationConfigID: configID,
@@ -233,7 +235,10 @@ func (s *NotificationRecordService) RecordDigestSend(configID uint, title, conte
 			record.ErrorMessage = sendErr.Error()
 		}
 	}
-	return s.db.Omit("MetricID", "MetricReportID").Create(record).Error
+	if err := s.db.Omit("MetricID", "MetricReportID").Create(record).Error; err != nil {
+		return nil, err
+	}
+	return record, nil
 }
 
 // GetPendingRetries 获取待重试的记录。

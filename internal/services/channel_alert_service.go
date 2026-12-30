@@ -120,10 +120,18 @@ func (s *ChannelAlertService) NotifyChannelFailure(recordID uint) (bool, error) 
 	summary := BuildFailureSummary(s.db, &record)
 
 	title := fmt.Sprintf("通知渠道「%s」发送失败", channelName)
-	if summary != nil && summary.HasEvent && summary.MetricName != "" {
+	content := AlertContentWithSummary(channelName, &record, summary)
+	source := "metric"
+	if record.Trigger == models.NotificationTriggerDigest {
+		// 日报失败与指标失败共用一条告警链路（同一入口、同一 6h 冷却窗口），
+		// 但文案必须分开：日报丢的不是「某次增长」，而是「每天早晨那份摘要」。
+		// 写成增长口径会让人以为又要去补一次指标通知。
+		source = "digest"
+		title = fmt.Sprintf("每日摘要没送达 · 通知渠道「%s」发送失败", channelName)
+		content = AlertContentForDigest(channelName, &record, summary)
+	} else if summary != nil && summary.HasEvent && summary.MetricName != "" {
 		title = fmt.Sprintf("通知渠道「%s」发送失败 · 「%s」这次增长没送达", channelName, summary.MetricName)
 	}
-	content := AlertContentWithSummary(channelName, &record, summary)
 
 	recipients, err := s.productRecipients(notification.ProductID)
 	if err != nil {
@@ -133,8 +141,8 @@ func (s *ChannelAlertService) NotifyChannelFailure(recordID uint) (bool, error) 
 		return false, nil
 	}
 
-	extra := fmt.Sprintf(`{"code":%q,"notification_id":%d,"product_id":%d,"record_id":%d}`,
-		ChannelAlertCode, notification.ID, notification.ProductID, record.ID)
+	extra := fmt.Sprintf(`{"code":%q,"notification_id":%d,"product_id":%d,"record_id":%d,"source":%q}`,
+		ChannelAlertCode, notification.ID, notification.ProductID, record.ID, source)
 
 	wrote := 0
 	for _, userID := range recipients {

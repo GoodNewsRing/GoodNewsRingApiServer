@@ -326,7 +326,7 @@ func TestRecordDigestSendOnLocalExecStaysNeutral(t *testing.T) {
 	svc := NewNotificationRecordServiceWithDB(db)
 
 	localErr := NewNonRetryableError(LocalExecOnlyCode, "浏览器推送由前端本地执行", nil)
-	if err := svc.RecordDigestSend(n.ID, "标题", "正文", localErr); err != nil {
+	if _, err := svc.RecordDigestSend(n.ID, "标题", "正文", localErr); err != nil {
 		t.Fatalf("record digest: %v", err)
 	}
 	var recs []models.NotificationRecord
