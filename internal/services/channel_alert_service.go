@@ -90,32 +90,40 @@ func (s *ChannelAlertService) NotifyChannelFailure(recordID uint) (bool, error) 
 	}
 
 	// 冷却窗口去重：查该渠道是否有近窗口内的同类系统消息。
+	//
+	// 关键：消息的 RelatedID 存的是**产品 ID**（消息中心按产品归档），不是渠道 ID。
+	// 此前这里用 notification.ID 比对，产品 ID 与渠道 ID 不等时（现实几乎总是如此）
+	// 去重永远不命中——同一渠道 6 小时内反复失败会反复刷告警。渠道身份从
+	// ExtraData 的 notification_id 精确匹配。
 	winStart := time.Now().Add(-channelAlertDedupeWindow)
-	var recent int64
+	var recentMsgs []models.Message
 	if err := s.db.Model(&models.Message{}).
 		Where("type = ? AND related_type = ? AND related_id = ? AND created_at >= ?",
-			models.MessageTypeSystem, ChannelAlertCode, notification.ID, winStart).
-		Count(&recent).Error; err != nil {
+			models.MessageTypeSystem, ChannelAlertCode, notification.ProductID, winStart).
+		Select("id", "extra_data").
+		Order("created_at DESC").Limit(50).
+		Find(&recentMsgs).Error; err != nil {
 		return false, err
 	}
-	if recent > 0 {
-		return false, nil
+	for _, m := range recentMsgs {
+		if messageNotificationID(m.ExtraData) == notification.ID {
+			return false, nil
+		}
 	}
 
 	channelName := notification.Name
 	if channelName == "" {
 		channelName = string(notification.Type)
 	}
-	errMsg := record.ErrorMessage
-	if errMsg == "" {
-		errMsg = "未知错误"
-	}
+
+	// 摘要只是「让告警说清丢的是什么」，任何一步失败都不能阻止告警本身写出来。
+	summary := BuildFailureSummary(s.db, &record)
 
 	title := fmt.Sprintf("通知渠道「%s」发送失败", channelName)
-	content := fmt.Sprintf(
-		"渠道「%s」在重试 %d 次后仍然发送失败，最近一次错误为：%s。\n"+
-			"这意味着增长发生时，这个渠道不会再真实送达。请到「产品 - 通知」里检查配置或重新测试。",
-		channelName, record.RetryCount, errMsg)
+	if summary != nil && summary.HasEvent && summary.MetricName != "" {
+		title = fmt.Sprintf("通知渠道「%s」发送失败 · 「%s」这次增长没送达", channelName, summary.MetricName)
+	}
+	content := AlertContentWithSummary(channelName, &record, summary)
 
 	recipients, err := s.productRecipients(notification.ProductID)
 	if err != nil {

@@ -143,7 +143,9 @@ func (w *RetryWorker) processRetry(record *models.NotificationRecord) {
 	attempt := record.RetryCount + 1
 	if attempt >= maxRetries {
 		log.Printf("通知已达最大重试次数 (记录ID: %d, 重试次数: %d)", record.ID, record.RetryCount)
-		w.recordService.MarkAsFailed(record.ID, "已达最大重试次数")
+		// 保留上一次真实错误：「已达最大重试次数」只是结论，用户要修的是
+		// 「connection refused / 状态码 401」这类根因，把它覆盖掉等于没说。
+		w.recordService.MarkAsFailed(record.ID, failureWithLastError(record.ErrorMessage, "已达最大重试次数"))
 		// 渠道彻底发不出去时，必须让用户知道——否则监控系统自己坏了也静默。
 		w.notifyChannelFailure(record.ID)
 		return

@@ -381,3 +381,65 @@ func TestChannelAlertRecoveredOnlyForAlertedUsers(t *testing.T) {
 		t.Fatalf("only the owner still had an open alert, got %+v", recovered)
 	}
 }
+
+// 真实库上 product.ID 与 notification.ID 不相等；旧去重查询拿渠道 ID 去比
+// 消息的 related_id（存的是产品 ID），永远不命中，导致同一渠道 6 小时内反复刷告警。
+func TestChannelAlertDedupeUsesChannelIdentityNotProductID(t *testing.T) {
+	db := svc2SetupDB(t)
+	svc2UseGlobalDB(t, db)
+
+	user := models.User{Username: "dd", Email: "dd@test.local", ApiToken: "tok-dd"}
+	db.Create(&user)
+	// 故意先造几条产品，让渠道 ID 与产品 ID 必然不等。
+	for i := 0; i < 3; i++ {
+		// webhook_token 按名字派生且有唯一约束，填充产品必须名字互不相同。
+		// webhook_token 是唯一列；空字符串在 SQLite 的唯一约束下也会互相冲突，
+		// 必须显式给每个产品不同的 token。
+		db.Create(&models.Product{Name: fmt.Sprintf("filler-%d", i), OwnerID: user.ID, WebhookToken: fmt.Sprintf("wh-filler-%d", i)})
+	}
+	product := models.Product{Name: "真实产品", OwnerID: user.ID, WebhookToken: "wh-real"}
+	if err := db.Create(&product).Error; err != nil {
+		t.Fatalf("create product: %v", err)
+	}
+	otherProduct := models.Product{Name: "别的产品", OwnerID: user.ID, WebhookToken: "wh-other"}
+	if err := db.Create(&otherProduct).Error; err != nil {
+		t.Fatalf("create other product: %v", err)
+	}
+
+	n := models.ProductNotification{ProductID: product.ID, Name: "备用通道", Type: models.NotificationTypeWebHook, Enabled: true, Config: `{"url":"http://x"}`}
+	db.Create(&n)
+	other := models.ProductNotification{ProductID: otherProduct.ID, Name: "别的通道", Type: models.NotificationTypeWebHook, Enabled: true, Config: `{"url":"http://x"}`}
+	db.Create(&other)
+	if n.ID == product.ID {
+		t.Fatalf("fixture should make channel id (%d) differ from product id (%d)", n.ID, product.ID)
+	}
+
+	rec1 := models.NotificationRecord{NotificationConfigID: n.ID, Status: models.NotificationStatusFailed, ErrorMessage: "e1"}
+	db.Create(&rec1)
+	rec2 := models.NotificationRecord{NotificationConfigID: n.ID, Status: models.NotificationStatusFailed, ErrorMessage: "e2"}
+	db.Create(&rec2)
+	// 同产品的另一个渠道在窗口内也失败过，不能被当成「本渠道已告警」。
+	otherRec := models.NotificationRecord{NotificationConfigID: other.ID, Status: models.NotificationStatusFailed, ErrorMessage: "e3"}
+	db.Create(&otherRec)
+
+	svc := NewChannelAlertServiceWithDB(db)
+	if ok, err := svc.NotifyChannelFailure(rec1.ID); err != nil || !ok {
+		t.Fatalf("first alert should be written: ok=%v err=%v", ok, err)
+	}
+	if ok, err := svc.NotifyChannelFailure(rec2.ID); err != nil {
+		t.Fatalf("second notify: %v", err)
+	} else if ok {
+		t.Fatal("same channel within dedupe window must be suppressed")
+	}
+	// 另一个渠道不应被本渠道的告警压掉。
+	if ok, err := svc.NotifyChannelFailure(otherRec.ID); err != nil || !ok {
+		t.Fatalf("other channel should still alert: ok=%v err=%v", ok, err)
+	}
+
+	// 写入的 related_id 必须仍是产品 ID（前端按产品归档未变）。
+	var msgs []models.Message
+	db.Where("related_type = ? AND related_id = ?", ChannelAlertCode, product.ID).Find(&msgs)
+	if len(msgs) == 0 {
+		t.Fatal("alert should be archived under the product id")
+	}
+}

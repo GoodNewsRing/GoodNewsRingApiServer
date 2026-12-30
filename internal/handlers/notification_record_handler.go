@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/services"
 	"github.com/gin-gonic/gin"
@@ -66,11 +67,16 @@ func (h *NotificationRecordHandler) GetNotificationRecords(c *gin.Context) {
 		return
 	}
 
+	// 失败行要能一眼说清「这次丢了什么」，摘要只对 failed 记录生成。
+	// 用并行 map（recordID -> summary）而不是塞进记录本体，避免改变已有字段语义。
+	summaries := services.BuildFailureSummaries(database.DB, records)
+
 	c.JSON(http.StatusOK, gin.H{
-		"records":   records,
-		"total":     total,
-		"page":      page,
-		"page_size": pageSize,
+		"records":           records,
+		"total":             total,
+		"page":              page,
+		"page_size":         pageSize,
+		"failure_summaries": summaries,
 	})
 }
 
@@ -148,7 +154,10 @@ func (h *NotificationRecordHandler) GetRecordByID(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"record": record,
-	})
+	resp := gin.H{"record": record}
+	if record.Status == models.NotificationStatusFailed {
+		resp["failure_summary"] = services.BuildFailureSummary(database.DB, record)
+	}
+
+	c.JSON(http.StatusOK, resp)
 }
