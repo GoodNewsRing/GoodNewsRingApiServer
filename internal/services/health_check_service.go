@@ -236,8 +236,12 @@ func (s *HealthCheckService) CheckProduct(productID, userID uint) (*HealthReport
 					ProductID: product.ID, ProductName: product.Name,
 					FixPath: fmt.Sprintf("/products/%d/notifications", product.ID),
 				})
+			case models.AvailabilityLocal:
+				// 本地执行型渠道（浏览器推送）不判 broken/unknown：服务端本就不投递，
+				// 既没有证据说坏，也没有理由要用户去「验证渠道」。
 			}
 		}
+
 	}
 
 	// 评分：warn 扣 8，info 扣 3，最低 0。分数只是排序手段，不追求精确。

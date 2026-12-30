@@ -408,9 +408,10 @@ func TestRetryWorker_ProcessRetriesNonRetryableAndExhausted(t *testing.T) {
 		RetryCount: 0, RequestPayload: `{"title":"t","content":"c"}`, NextRetryAt: &past,
 	})
 
-	// 已达最大重试次数
+	// 已达最大重试次数（外部渠道，这里用 Telegram 只是为了避开网络请求；
+	// 本地执行型渠道的同类场景见 TestRetryWorkerOnLocalExecChannelStaysNeutral）
 	maxNotif := &models.ProductNotification{
-		ProductID: 1, Name: "max", Type: models.NotificationTypeBrowserPush, Enabled: true, MaxRetries: 2,
+		ProductID: 1, Name: "max", Type: models.NotificationTypeTelegram, Enabled: true, MaxRetries: 2,
 	}
 	db.Create(maxNotif)
 	db.Create(&models.NotificationRecord{
@@ -432,7 +433,7 @@ func TestRetryWorker_ProcessRetry_BadPayload(t *testing.T) {
 	worker := NewRetryWorkerWithDB(db)
 
 	notif := &models.ProductNotification{
-		ProductID: 1, Name: "x", Type: models.NotificationTypeBrowserPush, Enabled: true, MaxRetries: 3,
+		ProductID: 1, Name: "x", Type: models.NotificationTypeSlack, Enabled: true, MaxRetries: 3,
 	}
 	db.Create(notif)
 	record := &models.NotificationRecord{

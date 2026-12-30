@@ -54,6 +54,35 @@ func NewNonRetryableError(code, message string, original error) *NotificationErr
 	}
 }
 
+// LocalExecOnlyCode 是「本地执行型渠道不归服务端投递」的机器码。
+// 它不是失败：服务端本就没有可执行的发送动作。消费方必须用 IsLocalExecOnlyError
+// 识别它并走中性分支，而不是当成一次「本该送达却没送到」的失败。
+const LocalExecOnlyCode = "BROWSER_PUSH_LOCAL"
+
+// LocalExecNote 写进本地执行型渠道记录上的说明：为什么这条记录不是成功也不是失败。
+const LocalExecNote = "本地执行型渠道：送达由浏览器在本地完成，服务端未投递也不应判失败"
+
+// IsLocalExecOnlyError 判断一个发送错误是否只是「本地执行型渠道」的标志。
+//
+// 只认类型化错误的 Code，不做文案匹配：文案是给人看的，随时会改；
+// 用文案判断会让任意一条恰好含「浏览器」字样的真错误被静默吞掉。
+func IsLocalExecOnlyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	notifErr, ok := err.(*NotificationError)
+	if !ok {
+		return false
+	}
+	return notifErr.Code == LocalExecOnlyCode
+}
+
+// IsLocalExecChannel 判断一条通知配置是否属于「只由前端本地执行」的渠道。
+// 所有发送/重试/告警/体检的调用方都应先问这一句，再决定要不要走服务端链路。
+func IsLocalExecChannel(notification *models.ProductNotification) bool {
+	return notification.IsLocalExecOnly()
+}
+
 // isRateLimitBusinessError 识别业务错误里的限流/繁忙类错误。
 // 这些错误稍后重试可能成功，其余业务错误（鉴权/参数）重试没有意义。
 func isRateLimitBusinessError(message string) bool {
@@ -233,8 +262,9 @@ func (s *NotificationService) SendNotification(notification *models.ProductNotif
 	case models.NotificationTypeBrowserPush:
 		// 浏览器推送由前端在本地弹 Notification，服务端没有可执行的发送动作。
 		// 这里不能返回 nil：真送达类调用会把它记成 success，测试接口也会提示
-		// 「发送成功」，但用户其实什么都收不到。返回明确错误，让调用方改走本地测试。
-		return NewNonRetryableError("BROWSER_PUSH_LOCAL",
+		// 「发送成功」，但用户其实什么都收不到。返回带机器码的错误，让调用方用
+		// IsLocalExecOnlyError 改走本地测试/本地动作，而不是把它当失败。
+		return NewNonRetryableError(LocalExecOnlyCode,
 			"浏览器推送由前端本地执行，请在浏览器里点击测试按钮", nil)
 	default:
 		return fmt.Errorf("不支持的通知类型: %s", notification.Type)

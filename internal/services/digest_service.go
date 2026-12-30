@@ -156,10 +156,16 @@ func (s *DigestService) BuildDigest(productID uint, now time.Time) (*DigestResul
 	}
 
 	// 3) 通知渠道健康度：昨天有没有发不出去的。渠道坏了 = 不再回来了。
+	//
+	// 本地执行型渠道（浏览器推送）不算：服务端本就不投递，把它算成「发不出去」
+	// 会让日报每天早上都说「有 N 个渠道最近发送失败」，而用户其实什么都没配错。
 	var notifications []models.ProductNotification
 	database.DB.Where("product_id = ?", product.ID).Find(&notifications)
 	ids := make([]uint, 0, len(notifications))
 	for _, n := range notifications {
+		if IsLocalExecChannel(&n) {
+			continue
+		}
 		ids = append(ids, n.ID)
 	}
 	for _, stat := range s.records.GetAvailabilityForConfigs(ids) {

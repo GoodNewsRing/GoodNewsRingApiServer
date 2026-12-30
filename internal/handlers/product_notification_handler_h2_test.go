@@ -480,10 +480,18 @@ func TestH2TestNotificationBrowserPushSuccess(t *testing.T) {
 	h2SetParams(c, "id", h2UintStr(n.ID))
 	h2SetUser(c, owner)
 	h.TestNotification(c)
-	// 浏览器推送只能在前端本地弹窗；服务端必须明确失败，不能返回 200 让人以为已送达。
-	h2ExpectStatus(t, w, http.StatusInternalServerError)
-	if !strings.Contains(w.Body.String(), "前端本地") {
-		t.Fatalf("browser push must explain local-only: %s", w.Body.String())
+	// 浏览器推送只能在前端本地弹窗；服务端不投递，因此既不能返回「发送成功」，
+	// 也不能判失败——用 200 + local_exec 说清它在哪执行。
+	h2ExpectStatus(t, w, http.StatusOK)
+	body := h2Decode(t, w)
+	if body["local_exec"] != true {
+		t.Fatalf("browser push must be marked local_exec: %v", body)
+	}
+	if body["availability"] != string(models.AvailabilityLocal) {
+		t.Fatalf("browser push availability must be local, got %v", body["availability"])
+	}
+	if body["test_success"] != false {
+		t.Fatalf("server must not claim browser push was delivered: %v", body)
 	}
 }
 
@@ -520,10 +528,11 @@ func TestH2TestNotificationConfigBrowserPushSuccess(t *testing.T) {
 	c, w := h2NewJSONContext("POST", "/api/notifications/test-config",
 		`{"type":"browser_push","config":{}}`)
 	h.TestNotificationConfig(c)
-	// 同上：浏览器推送的配置测试也不能在后端假成功。
-	h2ExpectStatus(t, w, http.StatusInternalServerError)
-	if !strings.Contains(w.Body.String(), "前端本地") {
-		t.Fatalf("browser push test-config must explain local-only: %s", w.Body.String())
+	// 同上：没保存的浏览器推送配置也不能在后端假成功，但要说明是浏览器内送达。
+	h2ExpectStatus(t, w, http.StatusOK)
+	body := h2Decode(t, w)
+	if body["local_exec"] != true || body["needs_browser"] != true {
+		t.Fatalf("browser push test-config must explain local delivery: %v", body)
 	}
 }
 

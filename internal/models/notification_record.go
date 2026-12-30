@@ -16,6 +16,12 @@ const (
 	// 用独立状态而不是只推后 next_retry_at：并发 worker 依赖「状态变更」
 	// 抢占，同一记录只有一个能把 retrying/pending 改成 processing。
 	NotificationStatusProcessing = "processing" // 发送中（已领取）
+	// NotificationStatusLocalExec 是「本地执行型渠道」的中性终态：
+	// 服务端本就不承担它的送达，投递动作在用户浏览器里完成（如 browser_push 的前端
+	// Notification）。既不能记 success（服务端没发送任何字节，记成功会污染送达统计，
+	// 并让可用性判定把一条从未验证过的渠道读成「可用」），也不能记 failed（失败语义是
+	// 「本该送达却没送到」，会触发渠道告警与体检红灯）。它不进重试队列，不计入失败率。
+	NotificationStatusLocalExec = "local_exec"
 )
 
 // NotificationRecord 通知发送记录
@@ -97,6 +103,9 @@ const (
 	AvailabilityBroken = "broken"
 	// AvailabilityUnknown 从未测试也从未真实发送
 	AvailabilityUnknown = "unknown"
+	// AvailabilityLocal 本地执行型渠道：投递动作在用户浏览器里，
+	// 服务端没有可验证的送达证据，也就谈不上「可用/坏了」。
+	AvailabilityLocal = "local"
 )
 
 // DetermineAvailability 依据「最晚一次证据」判定渠道可用性。

@@ -221,9 +221,17 @@ func (s *NotificationRecordService) RecordDigestSend(configID uint, title, conte
 		ResponsePayload:      "每日摘要已送达",
 	}
 	if sendErr != nil {
-		record.Status = models.NotificationStatusFailed
-		record.ResponsePayload = ""
-		record.ErrorMessage = sendErr.Error()
+		// 本地执行型渠道（浏览器推送）不归服务端投递：日报对它「发送失败」是必然的
+		// 正常结果，不是渠道坏了。记中性终态，避免把「日报没送到」写进失败率
+		// 和可用性判定——否则每个开了浏览器推送的渠道都会因为日报而变红。
+		if IsLocalExecOnlyError(sendErr) {
+			record.Status = models.NotificationStatusLocalExec
+			record.ResponsePayload = LocalExecNote
+		} else {
+			record.Status = models.NotificationStatusFailed
+			record.ResponsePayload = ""
+			record.ErrorMessage = sendErr.Error()
+		}
 	}
 	return s.db.Omit("MetricID", "MetricReportID").Create(record).Error
 }
@@ -302,6 +310,22 @@ func (s *NotificationRecordService) MarkAsSuccess(recordID uint, responsePayload
 	// 成功是「渠道恢复」的唯一证据：若此前报过失败告警，这里把闭环补上。
 	NotifyChannelRecoveredBestEffort(s.db, recordID)
 	return nil
+}
+
+// MarkAsLocalExec 把记录标成「本地执行型渠道」的中性终态。
+//
+// 用于两类场景：本地渠道的真实触发（服务端本就不投递），以及历史记录被重试
+// worker/手动重发再次碰到时。同时清空 error_message 与 next_retry_at：记录上
+// 残留「浏览器推送由前端本地执行」这类错误文案会让人误读成一次失败。
+func (s *NotificationRecordService) MarkAsLocalExec(recordID uint, note string) error {
+	return s.db.Model(&models.NotificationRecord{}).
+		Where("id = ?", recordID).
+		Updates(map[string]interface{}{
+			"status":           models.NotificationStatusLocalExec,
+			"response_payload": note,
+			"error_message":    "",
+			"next_retry_at":    nil,
+		}).Error
 }
 
 // MarkAsFailed 标记为永久失败
@@ -400,6 +424,15 @@ func (s *NotificationRecordService) RetryRecordNow(recordID uint) (*models.Notif
 		return nil, fmt.Errorf("通知配置不存在: %w", err)
 	}
 
+	// 本地执行型渠道没有服务端投递动作：重发按钮对它是死路，点一次就多一条 failed。
+	// 直接回中性终态并说明原因，不调 SendNotification。
+	if IsLocalExecChannel(&notification) {
+		if err := s.MarkAsLocalExec(recordID, LocalExecNote); err != nil {
+			return nil, err
+		}
+		return s.GetRecordByID(recordID)
+	}
+
 	var payload struct {
 		Title   string `json:"title"`
 		Content string `json:"content"`
@@ -429,7 +462,11 @@ func (s *NotificationRecordService) RetryRecordNow(recordID uint) (*models.Notif
 
 	sendErr := NewNotificationService().SendNotification(&notification, payload.Title, payload.Content)
 	if sendErr != nil {
-		s.MarkAsFailed(recordID, sendErr.Error())
+		if IsLocalExecOnlyError(sendErr) {
+			s.MarkAsLocalExec(recordID, LocalExecNote)
+		} else {
+			s.MarkAsFailed(recordID, sendErr.Error())
+		}
 		// 重发失败不写告警消息：用户此刻就在页面上，已经看到错误了。
 		// 告警消息是为「用户不在场」时准备的。
 	} else {
@@ -440,12 +477,26 @@ func (s *NotificationRecordService) RetryRecordNow(recordID uint) (*models.Notif
 }
 
 // GetAvailability 返回某条通知配置的可用性摘要（供列表页一次展示）。
+// 本地执行型渠道直接返回 local：服务端既没有它的送达证据，也没有立场判它坏。
 func (s *NotificationRecordService) GetAvailability(configID uint) *models.NotificationStats {
 	stats, err := s.GetConfigStats(configID)
 	if err != nil {
-		return &models.NotificationStats{Availability: models.AvailabilityUnknown}
+		stats = &models.NotificationStats{}
+	}
+	if s.isLocalExecConfig(configID) {
+		stats.Availability = models.AvailabilityLocal
 	}
 	return stats
+}
+
+// isLocalExecConfig 判断渠道类型是否「只由前端本地执行」。
+// 读不到配置时按外部渠道处理（保守：宁可多报一次失败，也不把真坏掉的渠道静默）。
+func (s *NotificationRecordService) isLocalExecConfig(configID uint) bool {
+	var notification models.ProductNotification
+	if err := s.db.Select("id", "type").First(&notification, configID).Error; err != nil {
+		return false
+	}
+	return IsLocalExecChannel(&notification)
 }
 
 // GetAvailabilityForConfigs 批量返回可用性，避免列表页 N+1。

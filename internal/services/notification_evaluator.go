@@ -114,12 +114,24 @@ func (e *NotificationEvaluator) evaluateAndSendSingle(
 	}
 
 	// 创建占位记录
+	//
+	// 本地执行型渠道（browser_push）不在服务端投递：送达发生在用户浏览器里
+	// （前端 browser_ping 动作与本地测试按钮）。记录直接落中性终态 local_exec，
+	// 既不留一条永远 failed 的假失败，也不冒充 success 污染送达统计。
+	// 仍在静默期内计数（占位记录参与 getLastActivityTime），行为与外部渠道一致。
+	status := models.NotificationStatusPending
+	if IsLocalExecChannel(&notification) {
+		status = models.NotificationStatusLocalExec
+	}
 	record := &models.NotificationRecord{
 		NotificationConfigID: notification.ID,
 		MetricID:             metric.ID,
 		MetricReportID:       report.ID,
-		Status:               models.NotificationStatusPending,
+		Status:               status,
 		RequestPayload:       string(requestPayload),
+	}
+	if IsLocalExecChannel(&notification) {
+		record.ResponsePayload = LocalExecNote
 	}
 
 	// 保存占位记录后立刻放锁；发送本身不持锁（外部渠道可能很慢）。
@@ -130,10 +142,22 @@ func (e *NotificationEvaluator) evaluateAndSendSingle(
 	}
 	unlock()
 
+	// 本地执行型渠道到此为止：不调 SendNotification、不进重试、不写渠道告警。
+	if IsLocalExecChannel(&notification) {
+		return
+	}
+
 	// 发送通知
 	err := e.notificationService.SendNotification(&notification, title, content)
 
 	if err != nil {
+		// 兜底：即便某条路径漏了 IsLocalExecChannel 判定，落到这里的是「本地执行型
+		// 渠道」标志错误时也不能算失败——它会被写成 failed 并触发渠道告警。
+		// 标成中性终态直接返回，不重试、不告警。
+		if IsLocalExecOnlyError(err) {
+			e.recordService.MarkAsLocalExec(record.ID, LocalExecNote)
+			return
+		}
 		// 发送失败，判断是否可重试。必须与 retry_worker 用同一个判断函数：
 		// 此前这里是第二份手写实现，两套规则（"invalid" vs "invalid configuration"）
 		// 会让 4xx 首次判为可重试、进重试队列后又立即判失败。

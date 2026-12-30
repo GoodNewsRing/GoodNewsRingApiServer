@@ -70,6 +70,13 @@ func (s *ChannelAlertService) NotifyChannelFailure(recordID uint) (bool, error) 
 		return false, fmt.Errorf("通知配置不存在: %w", err)
 	}
 
+	// 本地执行型渠道（浏览器推送）永远不会走服务端投递，因此也不存在「渠道坏了」：
+	// 拦截在告警入口，任何遗漏的调用路径（重试/手动重发/历史记录）都无法再写出
+	// 「这个渠道不会再真实送达」这种与事实相反的告警。
+	if IsLocalExecChannel(&notification) {
+		return false, nil
+	}
+
 	// 渠道已经恢复（存在比本次失败更晚的成功），就不再告警。
 	// 场景：重试期间用户已经修好了渠道并手动发成功过一次，旧的失败记录
 	// 才被 worker 标成 failed——这种「迟到失败」不应再打扰用户。

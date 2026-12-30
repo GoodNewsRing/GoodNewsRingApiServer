@@ -56,10 +56,10 @@ type DryRunRequest struct {
 
 // DryRunAlertResult 是一条提醒的试响结果。
 type DryRunAlertResult struct {
-	AlertID   uint                  `json:"alert_id"`
-	AlertName string                `json:"alert_name"`
-	AlertType string                `json:"alert_type"`
-	Matched   bool                  `json:"matched"`
+	AlertID   uint   `json:"alert_id"`
+	AlertName string `json:"alert_name"`
+	AlertType string `json:"alert_type"`
+	Matched   bool   `json:"matched"`
 	// Reason 说明为什么没命中：cooldown / not_matched / disabled / config_error。
 	Reason  string                `json:"reason,omitempty"`
 	Actions []models.ClientAction `json:"actions,omitempty"`
@@ -74,24 +74,31 @@ type DryRunNotificationResult struct {
 	Type           string `json:"type"`
 	Matched        bool   `json:"matched"`
 	// Reason 说明为什么没命中：disabled / metric_scope / cooldown / condition。
-	Reason   string `json:"reason,omitempty"`
-	Title    string `json:"title,omitempty"`
-	Content  string `json:"content,omitempty"`
-	Sent     bool   `json:"sent"`
-	SendErr  string `json:"send_error,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	Title   string `json:"title,omitempty"`
+	Content string `json:"content,omitempty"`
+	Sent    bool   `json:"sent"`
+	// LocalExec 为 true 表示这是「只在前端本地送达」的渠道（浏览器推送）：
+	// 预览里给了标题正文，但服务端不会也不应发送，验证要去浏览器里点测试。
+	LocalExec bool   `json:"local_exec"`
+	SendErr   string `json:"send_error,omitempty"`
 }
+
+// LocalExecPreviewHint 是本地执行型渠道在试响（真发送模式）下的说明，
+// 不是错误：用户要看的是「这个渠道不需要服务端发」。
+const LocalExecPreviewHint = "浏览器推送由前端在本地弹出，不需要服务端发送；要验证请在浏览器里点「测试」"
 
 // DryRunResult 是试响的完整结果，前端据此展示「会发生什么」。
 type DryRunResult struct {
-	MetricID     uint                       `json:"metric_id"`
-	MetricName   string                     `json:"metric_name"`
-	Unit         string                     `json:"unit"`
-	OldValue     float64                    `json:"old_value"`
-	NewValue     float64                    `json:"new_value"`
-	Change       float64                    `json:"change"`
-	EventType    string                     `json:"event_type"`
-	EventTitle   string                     `json:"event_title"`
-	Alerts       []DryRunAlertResult        `json:"alerts"`
+	MetricID      uint                       `json:"metric_id"`
+	MetricName    string                     `json:"metric_name"`
+	Unit          string                     `json:"unit"`
+	OldValue      float64                    `json:"old_value"`
+	NewValue      float64                    `json:"new_value"`
+	Change        float64                    `json:"change"`
+	EventType     string                     `json:"event_type"`
+	EventTitle    string                     `json:"event_title"`
+	Alerts        []DryRunAlertResult        `json:"alerts"`
 	Notifications []DryRunNotificationResult `json:"notifications"`
 	// Warnings 是「配置本身有问题」的提示，例如没配任何提醒。
 	Warnings []string `json:"warnings,omitempty"`
@@ -131,15 +138,15 @@ func (s *DryRunService) DryRun(req DryRunRequest) (*DryRunResult, error) {
 	}
 	change := newValue - oldValue
 	result := &DryRunResult{
-		MetricID:   metric.ID,
-		MetricName: metric.Name,
-		Unit:       metric.Unit,
-		OldValue:   oldValue,
-		NewValue:   newValue,
-		Change:     change,
-		EventType:  models.EventTypeMetricIncrease,
-		EventTitle: changeTitle(metric.Name, change),
-		Alerts:     make([]DryRunAlertResult, 0),
+		MetricID:      metric.ID,
+		MetricName:    metric.Name,
+		Unit:          metric.Unit,
+		OldValue:      oldValue,
+		NewValue:      newValue,
+		Change:        change,
+		EventType:     models.EventTypeMetricIncrease,
+		EventTitle:    changeTitle(metric.Name, change),
+		Alerts:        make([]DryRunAlertResult, 0),
 		Notifications: make([]DryRunNotificationResult, 0),
 	}
 	if change < 0 {
@@ -267,11 +274,23 @@ func (s *DryRunService) evaluateNotifications(metric *models.Metric, change, old
 			continue
 		}
 		// 试响不检查静默期：预览要能回答「条件命中时会不会发」，而不是
-			// 「现在这个时刻能不能发」。真实静默期状态在通知列表的可用性里已能看到。
+		// 「现在这个时刻能不能发」。真实静默期状态在通知列表的可用性里已能看到。
 		title, content := evaluator.renderNotificationContent(*n, metric.Product, *metric, oldValue, newValue)
 		item.Matched = true
 		item.Title = title
 		item.Content = content
+
+		// 本地执行型渠道（浏览器推送）：试响只回答「条件命中时会渲染成什么」，
+		// 不再调服务端发送——那是必然失败的一步，会把 send_error 挂到预览上，
+		// 让人误以为渠道坏了。真正的验证在浏览器里点「测试」。
+		if IsLocalExecChannel(n) {
+			item.LocalExec = true
+			if send {
+				item.SendErr = LocalExecPreviewHint
+			}
+			result.Notifications = append(result.Notifications, item)
+			continue
+		}
 
 		if send {
 			if err := s.notifier.SendNotification(n, title, content); err != nil {

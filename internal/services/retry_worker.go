@@ -126,6 +126,13 @@ func (w *RetryWorker) processRetry(record *models.NotificationRecord) {
 		return
 	}
 
+	// 本地执行型渠道：服务端从不投递，历史记录（修复前残留的 retrying 行）
+	// 到这里必须收成中性终态，不能重试、更不能写渠道告警。
+	if IsLocalExecChannel(&notification) {
+		w.recordService.MarkAsLocalExec(record.ID, LocalExecNote)
+		return
+	}
+
 	// 检查是否超过最大重试次数
 	maxRetries := notification.MaxRetries
 	if maxRetries <= 0 {
@@ -159,6 +166,12 @@ func (w *RetryWorker) processRetry(record *models.NotificationRecord) {
 	if err != nil {
 		// 发送失败
 		log.Printf("重试发送失败 (记录ID: %d, 重试次数: %d): %v", record.ID, record.RetryCount+1, err)
+
+		// 本地执行型标志错误同样不算失败（兜底，防配置在重试中途被改成浏览器推送）。
+		if IsLocalExecOnlyError(err) {
+			w.recordService.MarkAsLocalExec(record.ID, LocalExecNote)
+			return
+		}
 
 		// 判断是否可重试
 		if !IsRetryableError(err) {

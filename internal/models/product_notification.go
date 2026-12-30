@@ -113,6 +113,31 @@ type ProductNotification struct {
 	IsHealthy    bool       `json:"is_healthy" gorm:"-"`
 }
 
+// IsLocalExecOnlyType 判断某个渠道类型是否「只由前端本地执行」。
+//
+// 这类渠道服务端没有可执行的投递动作：送达发生在用户浏览器里（前端 Notification），
+// 服务端既没有证据说它成功，也没有立场说它失败。因此它们在发送链路、重试链路、
+// 失败告警与体检里都必须走单独口径，不能与 webhook/微信这类真投递渠道混在一起。
+//
+// 用白名单而非启发式：判断错了会让一个真坏掉的 webhook 被静默放过。
+// 新增本地动作型渠道时只改这里一处。
+func IsLocalExecOnlyType(t NotificationType) bool {
+	switch t {
+	case NotificationTypeBrowserPush:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsLocalExecOnly 见 IsLocalExecOnlyType。
+func (n *ProductNotification) IsLocalExecOnly() bool {
+	if n == nil {
+		return false
+	}
+	return IsLocalExecOnlyType(n.Type)
+}
+
 // WorkWechatConfig 企业微信通知配置
 type WorkWechatConfig struct {
 	WebhookURL string `json:"webhook_url"` // 企业微信机器人Webhook URL

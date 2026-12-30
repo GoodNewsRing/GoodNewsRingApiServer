@@ -322,6 +322,22 @@ func (h *ProductNotificationHandler) TestNotification(c *gin.Context) {
 		return
 	}
 
+	// 本地执行型渠道（浏览器推送）不可能在服务端发送成功——投递动作在用户浏览器里。
+	// 以前这里会真的去调 SendNotification，必然失败，于是每点一次「测试」就记一次
+	// 失败、把可用性打成 broken，制造一条用户修不好的红叉。这里直接返回中性结果，
+	// 并告诉用户该去哪里验证（浏览器里的本地测试按钮）。
+	if notification.IsLocalExecOnly() {
+		c.JSON(http.StatusOK, gin.H{
+			"message":       "这个渠道由浏览器在本地送达，服务端不发送；请在浏览器里点「测试」确认弹窗",
+			"type":          notification.Type,
+			"availability":  models.AvailabilityLocal,
+			"local_exec":    true,
+			"test_success":  false,
+			"needs_browser": true,
+		})
+		return
+	}
+
 	// 发送测试通知
 	err = h.notificationService.SendTestNotification(notification)
 
@@ -366,6 +382,19 @@ func (h *ProductNotificationHandler) TestNotificationConfig(c *gin.Context) {
 	tempNotification := &models.ProductNotification{
 		Type:   req.Type,
 		Config: string(req.Config),
+	}
+
+	// 本地执行型渠道（浏览器推送）由前端在本地弹窗，服务端没有发送动作；
+	// 这里若照常调 SendTestNotification 必然失败，会把一个本来正常的渠道
+	// 判成「测试失败」。直接回中性结果，由前端提示去浏览器里验证。
+	if tempNotification.IsLocalExecOnly() {
+		c.JSON(http.StatusOK, gin.H{
+			"message":       "这个渠道由浏览器在本地送达，服务端不发送；请在浏览器里点「测试」确认弹窗",
+			"type":          req.Type,
+			"local_exec":    true,
+			"needs_browser": true,
+		})
+		return
 	}
 
 	// 发送测试通知
@@ -542,7 +571,8 @@ func (h *ProductNotificationHandler) TestAllNotifications(c *gin.Context) {
 
 			if n.Type == models.NotificationTypeBrowserPush {
 				results[i].Skipped = true
-				results[i].Availability = models.AvailabilityUnknown
+				// local 而不是 unknown：这里不需要用户去「验证」一个服务端本就不发的渠道。
+				results[i].Availability = models.AvailabilityLocal
 				return
 			}
 
