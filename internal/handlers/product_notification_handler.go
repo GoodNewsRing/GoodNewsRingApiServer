@@ -57,9 +57,13 @@ func (h *ProductNotificationHandler) GetProductNotifications(c *gin.Context) {
 	}
 	availability := services.NewNotificationRecordService().GetAvailabilityForConfigs(ids)
 
+	// 产品级的「会不会收到」：页面顶部要一句话回答，而不是让用户自己数绿数红。
+	proof := services.BuildDeliveryProof(notifications, availability)
+
 	c.JSON(http.StatusOK, gin.H{
-		"notifications": notifications,
-		"availability":  availability,
+		"notifications":  notifications,
+		"availability":   availability,
+		"delivery_proof": proof,
 	})
 }
 
