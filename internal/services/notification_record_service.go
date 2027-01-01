@@ -312,6 +312,40 @@ func (s *NotificationRecordService) RecordDigestDeferred(configID uint, title, c
 	return record, nil
 }
 
+// DigestLocalOnlyNote 是本地执行型渠道的日报记录上那句说明。
+//
+// 它必须写「日报」而不是套用指标用的通用 LocalExecNote：用户点开这条记录
+// 想知道的是「昨晚那份摘要去哪了」，一句「送达由浏览器在本地完成」
+// 放在日报上下文里仍然没回答「那我为什么没看到」——所以要把它和
+// 「服务端不投递、这不是失败」一起说完。
+const DigestLocalOnlyNote = "浏览器推送由前端本地送达，服务端本次日报未投递（不是发送失败）"
+
+// RecordDigestLocalOnly 为本地执行型渠道落一条 trigger=digest 的 local_exec 记录。
+//
+// 为什么不再「先调 SendNotification 拿必然出现的 local-exec 错误、再把 failed 改成
+// local_exec」：那条路径上的错误会被 DigestResult 当成 DeliveryError 带出去，
+// 用户看到的就是「日报没送到 + BROWSER_PUSH_LOCAL」。服务端本来就没有这个动作，
+// 不该先制造失败再洗白——直接写正确终态，结果里就不会有假错误。
+//
+// MetricID / MetricReportID 与其它日报记录一样必须 Omit（外键为 NULL）。
+func (s *NotificationRecordService) RecordDigestLocalOnly(configID uint, title, content string) (*models.NotificationRecord, error) {
+	payload, err := json.Marshal(map[string]interface{}{"title": title, "content": content})
+	if err != nil {
+		return nil, err
+	}
+	record := &models.NotificationRecord{
+		NotificationConfigID: configID,
+		Status:               models.NotificationStatusLocalExec,
+		Trigger:              models.NotificationTriggerDigest,
+		RequestPayload:       string(payload),
+		ResponsePayload:      DigestLocalOnlyNote,
+	}
+	if err := s.db.Omit("MetricID", "MetricReportID").Create(record).Error; err != nil {
+		return nil, err
+	}
+	return record, nil
+}
+
 // CountPendingDeferredDigests 统计某产品此刻还有几条日报在等窗口结束补发。
 //
 // 用 JOIN 而不是先查渠道再汇总：渠道列表随时可能因为配置改动而变，
@@ -529,7 +563,13 @@ func (s *NotificationRecordService) RetryRecordNow(recordID uint) (*models.Notif
 	// 本地执行型渠道没有服务端投递动作：重发按钮对它是死路，点一次就多一条 failed。
 	// 直接回中性终态并说明原因，不调 SendNotification。
 	if IsLocalExecChannel(&notification) {
-		if err := s.MarkAsLocalExec(recordID, LocalExecNote); err != nil {
+		// 日报记录要说日报自己的话：用户点开的是「昨晚那份摘要」，
+		// 一句「送达由浏览器在本地完成」回答不了「那我为什么不走服务端」。
+		note := LocalExecNote
+		if record.Trigger == models.NotificationTriggerDigest {
+			note = DigestLocalOnlyNote
+		}
+		if err := s.MarkAsLocalExec(recordID, note); err != nil {
 			return nil, err
 		}
 		return s.GetRecordByID(recordID)

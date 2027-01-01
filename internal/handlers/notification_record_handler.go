@@ -122,6 +122,19 @@ func (h *NotificationRecordHandler) RetryRecord(c *gin.Context) {
 		return
 	}
 
+	// 本地执行型渠道没有「服务端重发」这回事：RetryRecordNow 直接把它收成
+	// local_exec 中性终态。若这里按「非 success 即失败」返回，用户会收到
+	// 「重发失败：渠道仍不可用」——而它一次都没坏过。分开表达，把说明带回去。
+	if record.Status == models.NotificationStatusLocalExec {
+		c.JSON(http.StatusOK, gin.H{
+			"record":     record,
+			"delivered":  false,
+			"local_exec": true,
+			"note":       record.ResponsePayload,
+		})
+		return
+	}
+
 	// 重发本身失败（如渠道仍不可用）要明确告诉用户，而不是返回 200 让人以为成了。
 	if record.Status != models.NotificationStatusSuccess {
 		c.JSON(http.StatusOK, gin.H{

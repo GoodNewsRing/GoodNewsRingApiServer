@@ -708,7 +708,14 @@ func (s *TaskExecutorService) executeDailyDigestTask(task *models.ScheduledTask)
 	if len(dues) == 0 {
 		return "无需发送的摘要", nil
 	}
-	sent, failed, deferredProducts, deferredChannels := 0, 0, 0, 0
+	// 三种「发出去」的形态必须分开计数，不能合并成一个 sent：
+	//   serverSent  → 服务端真的把消息交给外部渠道（用户一定能在收件箱里看到）
+	//   localOnly   → 浏览器推送这类本地执行渠道，服务端不投递也不该判失败
+	//   deferred*   → 夜间勿扰，窗口结束由 worker 补发
+	// 旧实现一个 sent 兜底会把「只开了浏览器推送」的产品算成发送成功：
+	// 任务日志说「摘要发送完成: 成功 1 个」，而服务端一条都没发出去。
+	serverSent, localOnlyProducts, localOnlyChannels := 0, 0, 0
+	failed, deferredProducts, deferredChannels := 0, 0, 0
 	var errs []string
 	for _, productID := range dues {
 		res, err := svc.SendDigestForProduct(productID, time.Now())
@@ -719,23 +726,58 @@ func (s *TaskExecutorService) executeDailyDigestTask(task *models.ScheduledTask)
 			}
 			continue
 		}
-		if res != nil && res.DeferredDigests > 0 {
-			deferredChannels += res.DeferredDigests
-		}
-		// 「成功」必须是至少有一个渠道真的送达：整产品的日报都被勿扰推迟时
-		// 记成成功，任务日志就会说发了、而用户一间没收到。
-		if res != nil && res.Delivered {
-			sent++
+		if res == nil {
 			continue
 		}
-		if res != nil && res.DeferredDigests > 0 && res.DeliveryError == "" {
+		if res.DeferredDigests > 0 {
+			deferredChannels += res.DeferredDigests
+		}
+		if res.LocalOnly > 0 {
+			localOnlyChannels += res.LocalOnly
+		}
+		// 「服务端送达」只看 ServerDelivered：本地执行渠道的送达由浏览器完成，
+		// 服务端没有证据，把它算进「成功」就是在日志里说假话。
+		if res.ServerDelivered > 0 {
+			serverSent++
+			continue
+		}
+		if res.LocalOnly > 0 && res.Failed == 0 {
+			// 整产品的日报只有本地执行渠道：既不是服务端发送成功，也不是失败。
+			localOnlyProducts++
+			continue
+		}
+		if res.DeferredDigests > 0 && res.DeliveryError == "" {
 			// 整产品的日报都被勿扰推迟：没有一条真正送达，不算成功。
 			deferredProducts++
 			continue
 		}
-		sent++
+		// 剩下的情况必须如实分开，不能笼统塞进一个「失败」：
+		//   - 有渠道真失败了（Failed>0）：这是渠道坏了，要把它的错误原文带出来；
+		//   - 既没有送达也没有失败：所有本该投递的渠道都被禁用/关掉了日报，
+		//     产品级是「没有可投递的渠道」，不是「发送失败」。
+		if res.Failed > 0 {
+			failed++
+			if len(errs) < 3 {
+				msg := fmt.Sprintf("产品 %d: %d 个渠道发送失败", productID, res.Failed)
+				if res.DeliveryError != "" {
+					msg += "（" + res.DeliveryError + "）"
+				}
+				errs = append(errs, msg)
+			}
+			continue
+		}
+		failed++
+		if len(errs) < 3 {
+			errs = append(errs, fmt.Sprintf("产品 %d: 没有服务端可投递的日报渠道", productID))
+		}
 	}
-	output := fmt.Sprintf("摘要发送完成: 成功 %d 个产品，失败 %d 个", sent, failed)
+	output := fmt.Sprintf("摘要发送完成: 服务端送达 %d 个产品，本地执行 %d 个产品，失败 %d 个",
+		serverSent, localOnlyProducts, failed)
+	if localOnlyChannels > 0 {
+		// 本地执行不是失败也不是服务端送达：任务日志必须说清，否则运维只看失败的
+		// 那个数字，会以为浏览器推送渠道每次日报都失败。
+		output += fmt.Sprintf("（其中 %d 个渠道由浏览器本地送达，服务端未投递）", localOnlyChannels)
+	}
 	if deferredChannels > 0 {
 		// 推迟不是失败：说清楚「没立即发是因为勿扰，窗口结束会补」，
 		// 否则任务日志里「成功 1 个」加上渠道没收到，读起来像发了但其实没发。
@@ -745,7 +787,7 @@ func (s *TaskExecutorService) executeDailyDigestTask(task *models.ScheduledTask)
 	if len(errs) > 0 {
 		output += "；" + strings.Join(errs, "；")
 	}
-	if sent == 0 && failed > 0 {
+	if serverSent == 0 && localOnlyProducts == 0 && deferredProducts == 0 && failed > 0 {
 		return output, fmt.Errorf("所有摘要均发送失败")
 	}
 	return output, nil

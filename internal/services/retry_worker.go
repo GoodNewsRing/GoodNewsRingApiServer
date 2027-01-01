@@ -129,7 +129,13 @@ func (w *RetryWorker) processRetry(record *models.NotificationRecord) {
 	// 本地执行型渠道：服务端从不投递，历史记录（修复前残留的 retrying 行）
 	// 到这里必须收成中性终态，不能重试、更不能写渠道告警。
 	if IsLocalExecChannel(&notification) {
-		w.recordService.MarkAsLocalExec(record.ID, LocalExecNote)
+		// 日报的本地执行记录要说日报自己的话：用户点开的是「昨晚那份摘要」，
+		// 通用说明回答不了「那我为什么没在浏览器外收到」。其余触发沿用通用说明。
+		if record.Trigger == models.NotificationTriggerDigest {
+			w.recordService.MarkAsLocalExec(record.ID, DigestLocalOnlyNote)
+		} else {
+			w.recordService.MarkAsLocalExec(record.ID, LocalExecNote)
+		}
 		return
 	}
 

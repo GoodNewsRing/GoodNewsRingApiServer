@@ -22,12 +22,22 @@ import (
 type DigestService struct {
 	metrics       *MetricService
 	notifications *ProductNotificationService
-	notifier      *NotificationService
+	notifier      digestNotifier
 	records       *NotificationRecordService
 	// momentum/advice 与首页、AI 上下文用的是同一批服务：日报里的「动量」与「今天建议」
 	// 不能自己另算一套，否则用户会发现首页说失速、日报说平稳。
 	momentum *MomentumService
 	advice   *AdviceService
+}
+
+// digestNotifier 是日报投递动作的接口。
+//
+// 只为一处能力做接口不是为了抽象，是为了能被验证：日报对本地执行型渠道
+// 「应该一次 SendNotification 都不调」，而 *NotificationService 是具体类型，
+// 测试无法断言「没被调过」——只能靠副作用（外部渠道收到几次）间接推断，
+// 一旦代码路径再多一条就测不出来。接口让测试直接数调用次数。
+type digestNotifier interface {
+	SendNotification(notification *models.ProductNotification, title, content string) error
 }
 
 func NewDigestService() *DigestService {
@@ -69,9 +79,27 @@ type DigestResult struct {
 	// DeferredDigests 是其中因日报时刻落在勿扰窗口而推迟的渠道数。
 	// 单独计数：这部分没有「送达」，但在记录表里确有事实、窗口结束会补投，
 	// 与「失败了」是两件事，混进 DeliveryError 会被读成渠道坏了。
-	DeferredDigests int    `json:"deferred_digests"`
-	Delivered       bool   `json:"delivered"`
-	DeliveryError   string `json:"delivery_error,omitempty"`
+	DeferredDigests int `json:"deferred_digests"`
+	// LocalChannels 是该产品开启中的本地执行型渠道数（如浏览器推送）。
+	// 正文必须提到它：这类渠道的日报由浏览器在本地完成，服务端一条都不会发。
+	// 不说这句，用户看到日报「没收到」时会去怀疑服务端坏了。
+	LocalChannels int `json:"local_channels"`
+	// 三个投递分桶，和通知记录里的终态一一对应，互不重叠：
+	//   ServerDelivered → success（服务端真的把消息交出去了，有外部送达证据）
+	//   LocalOnly       → local_exec（浏览器推送这类本地执行渠道，服务端未投递也不该判失败）
+	//   Failed          → failed（渠道坏了，用户确实没收到）
+	//
+	// 为什么必须分开而不是只有「送达/没送达」两态：三者对用户是三种不同的现实。
+	// 混成一种时，只开了浏览器推送的产品会被读成「日报天天发送失败」，
+	// 而真正坏掉的 webhook 又会被「反正还有本地渠道送达」掩盖。
+	ServerDelivered int `json:"server_delivered"`
+	LocalOnly       int `json:"local_only"`
+	Failed          int `json:"failed"`
+	// Delivered 保留旧语义但收窄为「服务端至少真送达了一条」。
+	// 本地执行型渠道不参与判定：它们的送达由浏览器完成，服务端没有证据，
+	// 把它们算进 Delivered 会让任务日志说「已发送」而实际一条都没出去。
+	Delivered     bool   `json:"delivered"`
+	DeliveryError string `json:"delivery_error,omitempty"`
 }
 
 // DigestStaleLine 是日报 stale 段里的一行：某个指标昨天没有新数据，以及原因。
@@ -182,6 +210,7 @@ func (s *DigestService) BuildDigest(productID uint, now time.Time) (*DigestResul
 	ids := make([]uint, 0, len(notifications))
 	for _, n := range notifications {
 		if IsLocalExecChannel(&n) {
+			res.LocalChannels++
 			continue
 		}
 		ids = append(ids, n.ID)
@@ -391,6 +420,14 @@ func (s *DigestService) renderDigestBody(productName string, lines []metricDiges
 	if res.BrokenChannels > 0 {
 		b.WriteString(fmt.Sprintf("⚠️ 有 %d 个通知渠道最近发送失败，可能收不到提醒。\n", res.BrokenChannels))
 	}
+	// 本地执行型渠道（浏览器推送）要说清「为什么服务端没有发」：
+	// 用户打开日报时收到的若是这条消息本身，说明它已经走到了某个没问题的渠道；
+	// 但只有浏览器推送的产品，日报只能由浏览器在本地弹出——正文不提这句，
+	// 用户会以为日报会在服务端「推」过来，然后一直等一个不会来的推送。
+	if res.LocalChannels > 0 {
+		b.WriteString(fmt.Sprintf("ℹ️ 另有 %d 个浏览器推送渠道的日报由浏览器本地送达，服务端不投递（也不是发送失败）。\n",
+			res.LocalChannels))
+	}
 	// 接下来会怎样（动量）与今天该做什么（建议）：这两段让日报不止是回看。
 	for _, line := range momentumLines {
 		b.WriteString(line + "\n")
@@ -504,6 +541,10 @@ func (s *DigestService) SendDigestForProduct(productID uint, now time.Time) (*Di
 		// 日报与勿扰：这个渠道的日报时刻落在自己的勿扰窗口里时，用户明说「别叫我」。
 		// 旧实现完全不看窗口 → 「22:00–08:00 勿扰 + 07:00 日报」每天照响。
 		// 不投递、也不丢：落一条 deferred 日报记录，窗口结束由 retry worker 补投。
+		//
+		// 判定顺序：勿扰优先于本地执行。勿扰是用户更强的指令（「这个钟点连准备都不要」），
+		// 而本地执行只是「不在服务端发」；先记成 deferred，补发时刻再按本地执行落记录，
+		// 用户看到的是「推迟到 08:00」而不是「反正本地会送」。
 		if resume, conflict := DigestQuietConflict(&targets[i], now); conflict {
 			rec, recErr := s.records.RecordDigestDeferred(targets[i].ID, res.Title, res.Content, resume)
 			if recErr != nil {
@@ -519,12 +560,36 @@ func (s *DigestService) SendDigestForProduct(productID uint, now time.Time) (*Di
 			}
 			continue
 		}
+
+		// 本地执行型渠道（浏览器推送）：服务端没有「发出去」这个动作。
+		//
+		// 旧实现照样调 SendNotification，拿到一个必然出现的 BROWSER_PUSH_LOCAL 错误，
+		// 然后把它记成 local_exec、把错误吞掉——记录是对的，但结果对象里留下一个
+		// DeliveryError，用户看到的就是「昨日摘要没送到 + 一句看不懂的机器码」。
+		// 直接落一条带说明的记录，不产生任何「错误」语义：既没有失败，也不算服务端送达。
+		if IsLocalExecChannel(&targets[i]) {
+			rec, recErr := s.records.RecordDigestLocalOnly(targets[i].ID, res.Title, res.Content)
+			if recErr != nil {
+				log.Printf("[DIGEST] 写入本地执行日报记录失败（渠道 %d）: %v", targets[i].ID, recErr)
+				if firstErr == nil {
+					firstErr = recErr
+				}
+			} else {
+				res.DigestRecords++
+				res.LocalOnly++
+				log.Printf("[DIGEST] 渠道 %d 是本地执行型，日报不投递、由浏览器本地送达（记录 %d）",
+					targets[i].ID, rec.ID)
+			}
+			continue
+		}
+
 		sendErr := s.notifier.SendNotification(&targets[i], res.Title, res.Content)
 		if sendErr != nil && firstErr == nil {
 			firstErr = sendErr
 		}
 		if sendErr == nil {
 			res.Delivered = true
+			res.ServerDelivered++
 		}
 		// 每个渠道都要留一条**独立事实**，成功/失败都留，而不是冒充「手动测试成功」。
 		//
@@ -543,9 +608,11 @@ func (s *DigestService) SendDigestForProduct(productID uint, now time.Time) (*Di
 			log.Printf("[DIGEST] 写入摘要发送记录失败（渠道 %d）: %v", targets[i].ID, recErr)
 		} else {
 			res.DigestRecords++
-			// 本地执行型渠道的日报记录是 local_exec 中性终态，不入告警（NotifyChannelFailure
-			// 入口本身也会按渠道类型拦截），这里只对真正的 failed 记录触发。
+			// 失败分桶按**记录里的终态**计算，而不是按 sendErr 是否为空：
+			// 记录才是用户在通知记录页看到的那个事实，两者口径不一致时
+			// 会出现「结果说成功、记录页说失败」这种自相矛盾的日报。
 			if rec.Status == models.NotificationStatusFailed {
+				res.Failed++
 				if _, alertErr := NewChannelAlertServiceWithDB(database.DB).NotifyChannelFailure(rec.ID); alertErr != nil {
 					log.Printf("[DIGEST] 日报失败告警写入失败（渠道 %d，记录 %d）: %v", targets[i].ID, rec.ID, alertErr)
 				}
