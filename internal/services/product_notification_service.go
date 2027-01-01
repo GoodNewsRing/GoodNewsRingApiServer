@@ -120,6 +120,11 @@ func (s *ProductNotificationService) UpdateNotification(id uint, updates *models
 		// 这是本仓库此前出现过的同类缺陷（更新只写部分字段）。
 		"digest_enabled": updates.DigestEnabled,
 		"digest_time":    updates.DigestTime,
+		// 勿扰窗口同理必须写入：开关与起止时间要作为一个整体保存，
+		// 只写开关不写起止会得到一个开着却没有窗口的渠道（等于没生效）。
+		"quiet_hours_enabled": updates.QuietHoursEnabled,
+		"quiet_hours_start":   updates.QuietHoursStart,
+		"quiet_hours_end":     updates.QuietHoursEnd,
 	}
 
 	err = db.Model(existingNotification).Updates(updateData).Error

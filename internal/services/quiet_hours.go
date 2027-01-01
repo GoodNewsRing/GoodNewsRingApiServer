@@ -119,3 +119,44 @@ func quietResumeAt(n *models.ProductNotification, at time.Time) time.Time {
 	}
 	return NextQuietHoursEnd(at, n.QuietHoursStart, n.QuietHoursEnd)
 }
+
+// QuietHoursStatus 是接口给列表页的勿扰状态：前端不该自己算午夜跨越，
+// 也不能拿服务器时钟做判断（浏览器时区可能和服务器不同）。
+// in_quiet_hours / resume_at 全部由服务端按同一套 InQuietHours 口径算好下发。
+type QuietHoursStatus struct {
+	Enabled bool `json:"enabled"`
+	// InQuietHours 此刻是否处于窗口内。窗口这段命中触发的通知不会马上发，
+	// 会被推迟到窗口结束——前端据此显示「勿扰中」。
+	InQuietHours bool `json:"in_quiet_hours"`
+	Start        string `json:"start"`
+	End          string `json:"end"`
+	// ResumeAt 窗口内时为补发时刻（HH:MM）；不在窗口内为空串。
+	ResumeAt string `json:"resume_at"`
+}
+
+// quietHoursStatusOf 计算单个渠道此刻的勿扰状态。
+func quietHoursStatusOf(n *models.ProductNotification, at time.Time) QuietHoursStatus {
+	st := QuietHoursStatus{
+		Enabled: n != nil && n.QuietHoursEnabled,
+		Start:   "",
+		End:     "",
+	}
+	if n == nil {
+		return st
+	}
+	st.Start, st.End = n.QuietHoursStart, n.QuietHoursEnd
+	if resume := quietResumeAt(n, at); !resume.IsZero() {
+		st.InQuietHours = true
+		st.ResumeAt = resume.Format("15:04")
+	}
+	return st
+}
+
+// BuildQuietHoursStatuses 批量给列表接口生成每个渠道的勿扰状态（避免前端 N 次派生）。
+func BuildQuietHoursStatuses(notifications []models.ProductNotification, at time.Time) map[uint]QuietHoursStatus {
+	out := make(map[uint]QuietHoursStatus, len(notifications))
+	for i := range notifications {
+		out[notifications[i].ID] = quietHoursStatusOf(&notifications[i], at)
+	}
+	return out
+}

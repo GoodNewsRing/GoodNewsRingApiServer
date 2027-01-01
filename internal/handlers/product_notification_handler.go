@@ -60,10 +60,16 @@ func (h *ProductNotificationHandler) GetProductNotifications(c *gin.Context) {
 	// 产品级的「会不会收到」：页面顶部要一句话回答，而不是让用户自己数绿数红。
 	proof := services.BuildDeliveryProof(notifications, availability)
 
+	// 勿扰状态同样由服务端算好：跨午夜与服务器时区只在后端有一份实现，
+	// 前端拿浏览器时间自己算会在跨时区/跨零点时给出错误的「勿扰中」。
+	quiet := services.BuildQuietHoursStatuses(notifications, time.Now())
+
 	c.JSON(http.StatusOK, gin.H{
-		"notifications":  notifications,
-		"availability":   availability,
-		"delivery_proof": proof,
+		"notifications":            notifications,
+		"availability":             availability,
+		"delivery_proof":           proof,
+		"quiet_hours":              quiet,
+		"quiet_hours_active_count": countQuietHoursActive(notifications, quiet),
 	})
 }
 
@@ -115,6 +121,45 @@ type notificationWriteRequest struct {
 	// 每日摘要：复用该渠道，每天 DigestTime（HH:MM）推一条昨日汇总。
 	DigestEnabled bool   `json:"digest_enabled"`
 	DigestTime    string `json:"digest_time"`
+
+	// 夜间勿扰窗口（HH:MM–HH:MM，服务器本地时区，支持跨午夜）。
+	// 与静默期是两件事：静默期防刷屏，勿扰窗口防半夜叫醒。
+	QuietHoursEnabled bool   `json:"quiet_hours_enabled"`
+	QuietHoursStart   string `json:"quiet_hours_start"`
+	QuietHoursEnd     string `json:"quiet_hours_end"`
+}
+
+// normalizeQuietHours 校验并归一化勿扰窗口，非法值返回 400 而不是存下一个永不触发的字符串。
+// 开了开关却只填了半截窗口也拒绝：那等于没设窗口，用户会以为夜里已经安静了。
+func normalizeQuietHours(enabled bool, start, end string) (string, string, error) {
+	s, e, err := services.NormalizeQuietHours(start, end)
+	if err != nil {
+		return "", "", err
+	}
+	if enabled && (s == "" || e == "") {
+		return "", "", fmt.Errorf("开启夜间勿扰需要同时填写开始与结束时间（HH:MM）")
+	}
+	if s != "" && e != "" && s == e {
+		return "", "", fmt.Errorf("勿扰窗口开始与结束时间不能相同")
+	}
+	return s, e, nil
+}
+
+// countQuietHoursActive 现在处在勿扰窗口里的「启用」渠道数，供页面顶部一句话提示。
+// 必须带上渠道自身的启用状态：一条被用户关掉的渠道不会再发任何东西，
+// 把它算进「N 个渠道勿扰中」只会让人以为打开页面就能收到补发。
+func countQuietHoursActive(notifications []models.ProductNotification, quiet map[uint]services.QuietHoursStatus) int {
+	n := 0
+	for i := range notifications {
+		ch := notifications[i]
+		if !ch.Enabled {
+			continue
+		}
+		if q, ok := quiet[ch.ID]; ok && q.Enabled && q.InQuietHours {
+			n++
+		}
+	}
+	return n
 }
 
 // normalizeDigestTime 把摘要时间规范成 HH:MM；非法值直接拒绝，
@@ -169,6 +214,12 @@ func (h *ProductNotificationHandler) CreateNotification(c *gin.Context) {
 		return
 	}
 
+	quietStart, quietEnd, err := normalizeQuietHours(req.QuietHoursEnabled, req.QuietHoursStart, req.QuietHoursEnd)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
 	notification := &models.ProductNotification{
 		ProductID:        uint(productID),
 		Name:             req.Name,
@@ -186,6 +237,10 @@ func (h *ProductNotificationHandler) CreateNotification(c *gin.Context) {
 		RetryInterval:    policy.RetryInterval,
 		DigestEnabled:    req.DigestEnabled,
 		DigestTime:       digestTime,
+
+		QuietHoursEnabled: req.QuietHoursEnabled,
+		QuietHoursStart:   quietStart,
+		QuietHoursEnd:     quietEnd,
 	}
 
 	err = h.service.CreateNotification(notification, userID.(uint))
@@ -238,6 +293,12 @@ func (h *ProductNotificationHandler) UpdateNotification(c *gin.Context) {
 		return
 	}
 
+	quietStart, quietEnd, err := normalizeQuietHours(req.QuietHoursEnabled, req.QuietHoursStart, req.QuietHoursEnd)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
 	updates := &models.ProductNotification{
 		Name:             req.Name,
 		Type:             req.Type,
@@ -254,6 +315,10 @@ func (h *ProductNotificationHandler) UpdateNotification(c *gin.Context) {
 		RetryInterval:    policy.RetryInterval,
 		DigestEnabled:    req.DigestEnabled,
 		DigestTime:       digestTime,
+
+		QuietHoursEnabled: req.QuietHoursEnabled,
+		QuietHoursStart:   quietStart,
+		QuietHoursEnd:     quietEnd,
 	}
 
 	err = h.service.UpdateNotification(uint(id), updates, userID.(uint))
