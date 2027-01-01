@@ -201,6 +201,10 @@ func (e *NotificationEvaluator) evaluateAndSendSingle(
 		status = models.NotificationStatusDeferred
 		record.Status = status
 		record.NextRetryAt = &quietResume
+		// 记录上写明「为什么这条此刻没发、几点会补发」：补发失败时用户点开
+		// 这条 failed 记录，需要能和「我设了勿扰」对上——否则只看到
+		// 「渠道连续 1 次失败」，会以为渠道在白天也一直是坏的。
+		record.ResponsePayload = DeferredRecordNote(quietResume)
 		// 首条记录自己就是第一次变化：次数记 1、变化量记本次。
 		// 后到的变化由 UpdateDeferredPayload 累加，补发时才能说「昨夜共 N 次」。
 		record.DeferredCount = 1

@@ -59,6 +59,18 @@ func DeferredBriefingNote(count int, change float64, since, now time.Time) strin
 	return note + "，原发生于 " + since.Format("01-02 15:04")
 }
 
+// DeferredRecordNote 是「这条记录被夜间勿扰推迟了」落在记录上的说明句。
+//
+// 两处都要用它：指标的 deferred 占位记录，与日报被推迟的记录。用户点开一条
+// 失败记录时，这两处必须看起来是同一回事——「它原本要在窗口结束时补发」。
+// 文案只有一份，改了不会两处分叉。
+func DeferredRecordNote(resumeAt time.Time) string {
+	if resumeAt.IsZero() {
+		return "夜间勿扰，推迟到窗口结束后补发"
+	}
+	return "夜间勿扰，推迟到 " + resumeAt.Format("15:04") + " 补发"
+}
+
 // signedNumber 给变化量带上符号并去掉多余的零：+40、-3.5、0。
 // 合计为 0 时不写符号——「合计 +0」读起来像涨了但没涨。
 func signedNumber(v float64) string {

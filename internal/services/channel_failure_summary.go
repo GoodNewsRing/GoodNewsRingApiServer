@@ -31,6 +31,21 @@ type FailureSummary struct {
 	Title          string    `json:"title"`
 	Content        string    `json:"content"`
 	HasEvent       bool      `json:"has_event"`
+	// Deferred* 描述「这条消息是夜间勿扰推迟出来的、补发时失败了」。
+	//
+	// 为什么必须带出来：延迟发送的失败与普通失败在用户眼里是两件事——
+	// 普通失败丢的是「现在这一次变化」，推迟失败丢的是「昨夜攒了一夜、
+	// 合并了 N 次变化、合计 X 的那一条」。只写「渠道失败」等于把积压一夜的
+	// 账抹掉；这四元组全部来自记录上的既有列（deferred_count/deferred_change），
+	// 不新增表也不重新求值。
+	DeferredConfirmed bool      `json:"deferred_confirmed"`
+	DeferredCount     int       `json:"deferred_count"`
+	DeferredChange    float64   `json:"deferred_change"`
+	DeferredSince     time.Time `json:"deferred_since"`
+	// DeferredInChain 是这一串连续失败里「由夜间勿扰推迟而来」的条数。
+	// 用户要判断的是「我这几夜的消息都卡住了，还是只有今早这一条」，
+	// 只有把推迟来源的条数点出来，连续 N 次才有正确的含义。
+	DeferredInChain int `json:"deferred_in_chain"`
 	// Trigger 是这条失败记录的来源：metric（某次指标变化没送达）/ digest（某份
 	// 每日摘要没送达）。记录抽屉据此决定说「丢了哪次增长」还是「丢了哪份日报」，
 	// 不必让前端自己从 metric_name 是否为空去猜。
@@ -78,9 +93,26 @@ func BuildFailureSummary(db *gorm.DB, record *models.NotificationRecord) *Failur
 	}
 	sum.Title, sum.Content = parseRequestPayload(record.RequestPayload)
 
-	if n, first := countConsecutiveFailures(db, record); n > 0 {
+	// 夜间勿扰折叠出来的记录：deferred_count / deferred_change 是当初一夜里
+	// 攒下的次数与合计变化量。这两列只有「延迟那条」才有值，普通记录为 0，
+	// 因此「> 0」就是「这条是攒了一夜的」的可靠判据，不必回查事件表。
+	//
+	// 次数按 1 起算：本列上线前的旧 deferred 记录没记账，但它确实被推迟了
+	// 一次变化——与 deferredBriefing 的口径保持一致，宁可少报也不说成 0 次。
+	if record.DeferredCount > 0 || record.DeferredChange != 0 {
+		sum.DeferredConfirmed = true
+		sum.DeferredCount = record.DeferredCount
+		if sum.DeferredCount <= 0 {
+			sum.DeferredCount = 1
+		}
+		sum.DeferredChange = record.DeferredChange
+		sum.DeferredSince = record.CreatedAt
+	}
+
+	if n, first, deferred := countConsecutiveFailures(db, record); n > 0 {
 		sum.Consecutive = n
 		sum.LostCount = n
+		sum.DeferredInChain = deferred
 		if !first.IsZero() {
 			sum.FirstFailureAt = first
 		}
@@ -142,17 +174,44 @@ func AlertContentWithSummary(channelName string, record *models.NotificationReco
 		}
 		// 报告存在但没有值变化信息（旧值为 0、变化为 0）时，不能输出
 		// 「从 0 变成 0（+0）」这种噪音，只保留「哪次增长丢了」的主体。
+		// 推迟而来的记录说的是一夜的合计，这一次的具体数值只是其中一笔，
+		// 用「其中最后一次」限定，免得被读成「只丢了这一下」。
 		if sum.OldValue == 0 && sum.NewValue == 0 && sum.Change == 0 {
 			b.WriteString("这次增长。\n")
+		} else if sum.DeferredConfirmed {
+			fmt.Fprintf(&b, "其中最后一次是从 %s 变成 %s%s（%s）。\n",
+				formatValue(sum.OldValue), formatValue(sum.NewValue), sum.Unit, formatSignedChange(sum.Change, sum.Unit))
 		} else {
 			fmt.Fprintf(&b, "从 %s 变成 %s%s（%s）。\n",
 				formatValue(sum.OldValue), formatValue(sum.NewValue), sum.Unit, formatSignedChange(sum.Change, sum.Unit))
 		}
 	}
 
+	// 推迟而来的一条：正文必须先把「这是攒了一夜的账」说清，再谈丢了多少。
+	// 只说「某次增长没送达」，用户读到的是「刚才那一下丢了」，
+	// 而事实是「昨夜攒的 N 次变化、合计 X，早上补发也没送到」——两者要做的决定不同。
+	if sum != nil && sum.DeferredConfirmed {
+		var since string
+		if !sum.DeferredSince.IsZero() {
+			since = "，原发生于 " + sum.DeferredSince.Format("01-02 15:04")
+		} else if !record.CreatedAt.IsZero() {
+			since = "，原发生于 " + record.CreatedAt.Format("01-02 15:04")
+		}
+		if sum.DeferredCount >= 2 {
+			fmt.Fprintf(&b, "这条是夜间勿扰推迟后补发的：昨夜共 %d 次变化，合计 %s，今天早晨补发也没送达%s。\n",
+				sum.DeferredCount, formatSignedChange(sum.DeferredChange, ""), since)
+		} else {
+			fmt.Fprintf(&b, "这条是夜间勿扰推迟后补发的：昨夜的那次变化推迟到今天早晨补发，仍然没送达%s。\n", since)
+		}
+	}
+
 	if sum != nil && sum.Consecutive > 1 && !sum.FirstFailureAt.IsZero() {
 		fmt.Fprintf(&b, "这 %d 次连续失败从 %s 开始，这期间的同类增长都没有送达这个渠道。\n",
 			sum.Consecutive, sum.FirstFailureAt.Format("2006-01-02 15:04"))
+		if sum.DeferredInChain > 0 {
+			fmt.Fprintf(&b, "其中 %d 次是夜间勿扰推迟后的补发——这几个早晨的消息都卡在这一条渠道上。\n",
+				sum.DeferredInChain)
+		}
 	} else {
 		b.WriteString("这意味着增长发生时，这个渠道不会再真实送达。\n")
 	}
@@ -187,6 +246,22 @@ func AlertContentForDigest(channelName string, record *models.NotificationRecord
 	}
 	b.WriteString("这次丢的是每日摘要（不是指标触发的通知），里面有你昨天的增长、断流和今天建议。\n")
 
+	// 日报也可能被勿扰推迟：07:00 撞上 22:00–08:00 的窗口时，那天的摘要是
+	// 「窗口结束后补发」的第一条。补发失败必须把「它是被推迟的」说出来，
+	// 否则用户按「今天早晨 07:00 没收到」去排查，时间点根本对不上。
+	if sum != nil && sum.DeferredConfirmed {
+		since := sum.DeferredSince
+		if since.IsZero() {
+			since = record.CreatedAt
+		}
+		if !since.IsZero() {
+			fmt.Fprintf(&b, "这份摘要是撞上夜间勿扰、推迟到窗口结束后补发的（原定 %s），补发这一次也没送达。\n",
+				since.Format("01-02 15:04"))
+		} else {
+			b.WriteString("这份摘要是撞上夜间勿扰、推迟到窗口结束后补发的，补发这一次也没送达。\n")
+		}
+	}
+
 	var digestTitle string
 	if sum != nil {
 		digestTitle = sum.Title
@@ -200,6 +275,10 @@ func AlertContentForDigest(channelName string, record *models.NotificationRecord
 	if sum != nil && sum.Consecutive > 1 && !sum.FirstFailureAt.IsZero() {
 		fmt.Fprintf(&b, "这 %d 次连续失败从 %s 开始，这几天的每日摘要都没有送达这个渠道。\n",
 			sum.Consecutive, sum.FirstFailureAt.Format("2006-01-02 15:04"))
+		if sum.DeferredInChain > 1 {
+			fmt.Fprintf(&b, "其中 %d 份是被夜间勿扰推迟后补发失败的——早上那段窗口结束后，它们也都没送到。\n",
+				sum.DeferredInChain)
+		}
 	} else {
 		b.WriteString("这意味着今天早晨的摘要没有送到，你不打开记录就不会知道它发失败了。\n")
 	}
@@ -207,15 +286,25 @@ func AlertContentForDigest(channelName string, record *models.NotificationRecord
 	return b.String()
 }
 
-// countConsecutiveFailures 从本次记录往前数「同渠道 + 同指标」的连续 failed 段，
-// 返回段内条数与最早一条的时间。
+// countConsecutiveFailures 从本次记录往前数「同渠道 + 同指标」的连续失败段，
+// 返回段内条数、最早一条的时间，以及段内「由夜间勿扰推迟而来」的条数。
 //
 // 按指标分开数：一个渠道挂全部指标时，指标 A 连坏 5 次而指标 B 刚成功过，
 // 合并计数会把两件事说成一件。中间遇到 success 就断开（渠道恢复过）。
-func countConsecutiveFailures(db *gorm.DB, record *models.NotificationRecord) (int, time.Time) {
+//
+// 记住：扫描集合 = failed（含推迟补发失败的）+ deferred（窗口里还没发出去的）
+// + success（断点）。success 必须进集合，否则「上周坏过、修好了、今天又坏」
+// 会被数成一条长连号——成员根本不在集合里，就无从断开。
+// 待发/重试中（pending/processing/retrying）既不断开也不计数：
+// 它们既不是「已经丢了」，也不是「送达了」。
+func countConsecutiveFailures(db *gorm.DB, record *models.NotificationRecord) (int, time.Time, int) {
 	query := db.Model(&models.NotificationRecord{}).
-		Where("notification_config_id = ? AND status = ?",
-			record.NotificationConfigID, models.NotificationStatusFailed).
+		Where("notification_config_id = ?", record.NotificationConfigID).
+		Where("status IN ?", []string{
+			models.NotificationStatusFailed,
+			models.NotificationStatusDeferred,
+			models.NotificationStatusSuccess,
+		}).
 		// 按时间窗取，而不是按行数截断：渠道连坏 60 次时，
 		// Limit(50) 会把「连续 60 次」数成 50，告警说错量级。
 		Where("created_at >= ? AND created_at <= ?",
@@ -228,13 +317,13 @@ func countConsecutiveFailures(db *gorm.DB, record *models.NotificationRecord) (i
 		query = query.Where("metric_id = ?", record.MetricID)
 	}
 	var recent []models.NotificationRecord
-	if err := query.Select("id", "created_at").
+	if err := query.Select("id", "status", "created_at", "deferred_count", "deferred_change").
 		Order("created_at ASC, id ASC").
 		Find(&recent).Error; err != nil {
-		return 0, time.Time{}
+		return 0, time.Time{}, 0
 	}
 	if len(recent) == 0 {
-		return 0, time.Time{}
+		return 0, time.Time{}, 0
 	}
 
 	// 找本次记录在窗口内的位置；同一 created_at 用 ID 排序保证位置稳定。
@@ -246,23 +335,31 @@ func countConsecutiveFailures(db *gorm.DB, record *models.NotificationRecord) (i
 		}
 	}
 	if idx < 0 {
-		return 1, record.CreatedAt
+		return 1, record.CreatedAt, 0
 	}
 
 	count := 0
+	deferred := 0
 	var first time.Time
 	cursor := recent[idx].CreatedAt
-	// 从 idx 往前数，相邻失败间隔不超过窗口就视为同一段；超过即断（中间有过平静期）。
+	// 从 idx 往前数，相邻失败间隔不超过窗口就视为同一段；
+	// 中途遇到成功即断（渠道恢复过），超过窗口也断（中间有过平静期）。
 	for i := idx; i >= 0; i-- {
 		gap := cursor.Sub(recent[i].CreatedAt)
 		if count > 0 && gap > consecutiveFailureWindow {
 			break
 		}
+		if recent[i].Status == models.NotificationStatusSuccess {
+			break
+		}
 		count++
+		if recent[i].DeferredCount > 0 || recent[i].DeferredChange != 0 {
+			deferred++
+		}
 		first = recent[i].CreatedAt
 		cursor = recent[i].CreatedAt
 	}
-	return count, first
+	return count, first, deferred
 }
 
 // consecutiveFailureWindow 认为两次失败属于同一段的相邻间隔上限。

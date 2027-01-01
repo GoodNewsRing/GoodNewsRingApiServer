@@ -299,7 +299,7 @@ func (s *NotificationRecordService) RecordDigestDeferred(configID uint, title, c
 		Status:               models.NotificationStatusDeferred,
 		Trigger:              models.NotificationTriggerDigest,
 		RequestPayload:       string(payload),
-		ResponsePayload:      "夜间勿扰，推迟到 " + resumeAt.Format("15:04") + " 补发",
+		ResponsePayload:      DeferredRecordNote(resumeAt),
 		NextRetryAt:          &resumeAt,
 		// 这条记录本身就是一条完整日报（含整夜的汇总），折叠次数记 1：
 		// 与指标 deferred 的口径一致，补发时可说「原发生于 HH:MM」。
