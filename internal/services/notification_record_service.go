@@ -52,13 +52,20 @@ func (s *NotificationRecordService) FindPendingDeferred(configID, metricID uint,
 	return &record, nil
 }
 
-// UpdateDeferredPayload 用最新的渲染结果改写一条待补发的勿扰记录。
-func (s *NotificationRecordService) UpdateDeferredPayload(recordID uint, payload string, reportID uint) error {
+// UpdateDeferredPayload 用最新的渲染结果改写一条待补发的勿扰记录，
+// 同时把这次变化累加进「这一夜共几次、合计多少」。
+//
+// 折叠让用户早上只收到一条，正文却是最后一次渲染——不累计的话，
+// 2 点 +10、4 点 +40 在早上读起来只有 +40，用户会以为漏了一条。
+func (s *NotificationRecordService) UpdateDeferredPayload(recordID uint, payload string, reportID uint, change float64) error {
 	return s.db.Model(&models.NotificationRecord{}).
 		Where("id = ? AND status = ?", recordID, models.NotificationStatusDeferred).
 		Updates(map[string]interface{}{
-			"request_payload": payload,
+			"request_payload":  payload,
 			"metric_report_id": reportID,
+			// 计数从 1 起算：这条记录本身就是第一次变化落的，折叠时是第 2 次。
+			"deferred_count":  gorm.Expr("deferred_count + 1"),
+			"deferred_change": gorm.Expr("deferred_change + ?", change),
 		}).Error
 }
 

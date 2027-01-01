@@ -187,7 +187,7 @@ func (e *NotificationEvaluator) evaluateAndSendSingle(
 	quietResume := quietResumeAt(&notification, time.Now())
 	if !quietResume.IsZero() && status != models.NotificationStatusLocalExec {
 		if pending, ferr := e.recordService.FindPendingDeferred(notification.ID, metric.ID, time.Now()); ferr == nil && pending != nil {
-			if uerr := e.recordService.UpdateDeferredPayload(pending.ID, string(requestPayload), report.ID); uerr != nil {
+			if uerr := e.recordService.UpdateDeferredPayload(pending.ID, string(requestPayload), report.ID, report.Change); uerr != nil {
 				log.Printf("勿扰记录折叠失败 (记录ID: %d): %v", pending.ID, uerr)
 			}
 			unlock()
@@ -201,6 +201,10 @@ func (e *NotificationEvaluator) evaluateAndSendSingle(
 		status = models.NotificationStatusDeferred
 		record.Status = status
 		record.NextRetryAt = &quietResume
+		// 首条记录自己就是第一次变化：次数记 1、变化量记本次。
+		// 后到的变化由 UpdateDeferredPayload 累加，补发时才能说「昨夜共 N 次」。
+		record.DeferredCount = 1
+		record.DeferredChange = report.Change
 	}
 
 	// 保存占位记录后立刻放锁；发送本身不持锁（外部渠道可能很慢）。

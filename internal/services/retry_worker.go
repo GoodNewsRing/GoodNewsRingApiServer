@@ -164,11 +164,27 @@ func (w *RetryWorker) processRetry(record *models.NotificationRecord) {
 	}
 
 	// 重试发送
+	//
+	// 勿扰补发不是「重试」而是「首次发送一条攒了一夜的消息」：正文里必须说清
+	// 它是攒的（几次变化、合计多少、原发生在什么时候），否则用户看到「+40」
+	// 会以为 2 点那条 +10 丢了。普通重试（失败后重发）不改正文——那条消息
+	// 本来就是即时通知，加「推迟」会误导。
+	originalContent := payload.Content
+	payload.Content = deferredBriefing(record, payload.Content, time.Now())
+	briefed := payload.Content != originalContent
 	err := w.notificationService.SendNotification(&notification, payload.Title, payload.Content)
 
 	if err != nil {
 		// 发送失败
 		log.Printf("重试发送失败 (记录ID: %d, 重试次数: %d): %v", record.ID, record.RetryCount+1, err)
+
+		// 补发失败要把正文退回原样：这一轮之后记录状态不再是 deferred，
+		// 重试链再捞到它时（status=retrying）那句「夜间勿扰推迟」的前提已不成立，
+		// 留着就会跟着一条普通重试发出去。折叠次数与合计留在列里，账不丢。
+		if briefed {
+			restore, _ := json.Marshal(map[string]interface{}{"title": payload.Title, "content": originalContent})
+			w.recordService.UpdateRecord(record.ID, map[string]interface{}{"request_payload": string(restore)})
+		}
 
 		// 本地执行型标志错误同样不算失败（兜底，防配置在重试中途被改成浏览器推送）。
 		if IsLocalExecOnlyError(err) {

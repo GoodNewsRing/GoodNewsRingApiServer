@@ -744,8 +744,16 @@ func (s *NotificationService) sendWebHookNotification(notification *models.Produ
 	}
 
 	// 如果有模板，使用模板；否则使用默认内容
+	//
+	// 默认内容必须走 json.Marshal：正文是多行文本（勿扰补发会在前面加摘要句）、
+	// 也可能含引号，用 fmt.Sprintf 拼出来的请求体是非法 JSON，接收方直接 400，
+	// 用户看到的就是「渠道坏了」。
 	if config.BodyTemplate == "" {
-		config.BodyTemplate = fmt.Sprintf(`{"title": "%s", "content": "%s"}`, title, content)
+		body, err := json.Marshal(map[string]string{"title": title, "content": content})
+		if err != nil {
+			return fmt.Errorf("构造 WebHook 请求体失败: %v", err)
+		}
+		config.BodyTemplate = string(body)
 	}
 
 	return notifier.Send(config, data)

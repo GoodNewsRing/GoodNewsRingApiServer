@@ -354,4 +354,12 @@ func TestQuietHoursFoldsRepeatedChangesIntoOneRecord(t *testing.T) {
 	if records[0].MetricReportID != 12 {
 		t.Fatalf("metric_report_id = %d, want 12", records[0].MetricReportID)
 	}
+	// 折叠必须留下账：两次变化（+20、+30），补发时才能说「昨夜共 2 次变化，合计 +50」。
+	// 只改写 payload 不计数，用户早上读到的仍是「最后一次」的 +30，看不出前面那条去哪了。
+	if records[0].DeferredCount != 2 {
+		t.Fatalf("deferred_count = %d, want 2", records[0].DeferredCount)
+	}
+	if records[0].DeferredChange != 50 {
+		t.Fatalf("deferred_change = %v, want 50 (20+30)", records[0].DeferredChange)
+	}
 }

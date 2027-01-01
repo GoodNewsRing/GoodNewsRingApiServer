@@ -37,6 +37,14 @@ type NotificationRecord struct {
 	MetricID             uint   `json:"metric_id" gorm:"index"`
 	MetricReportID       uint   `json:"metric_report_id" gorm:"index"`
 	Status               string `json:"status" gorm:"type:varchar(20);not null;default:'pending';index"`
+	// DeferredCount / DeferredChange 只在 status=deferred 时有意义：
+	// 这条记录在夜间勿扰窗口里被折叠了几次变化、这些变化合计是多少。
+	//
+	// 存在的理由：折叠让用户早上只收到一条，但正文仍按「最后一次变化」渲染，
+	// 于是 2 点涨 10、4 点涨 40 在早上看起来只涨了 40。用户读不出「这是攒的」，
+	// 会以为通知漏了。补发时用它拼一句摘要，说清次数与合计。
+	DeferredCount  int     `json:"deferred_count" gorm:"default:0"`
+	DeferredChange float64 `json:"deferred_change" gorm:"default:0"`
 	// Trigger 标记真实发送还是手动测试：早期记录没有该列，回填为 metric。
 	Trigger         string         `json:"trigger" gorm:"type:varchar(20);not null;default:'metric'"`
 	RequestPayload  string         `json:"request_payload" gorm:"type:text"`
