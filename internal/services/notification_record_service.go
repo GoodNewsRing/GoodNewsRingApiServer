@@ -278,6 +278,57 @@ func (s *NotificationRecordService) RecordDigestSend(configID uint, title, conte
 	return record, nil
 }
 
+// RecordDigestDeferred 记录一条「日报到点了，但此刻正处夜间勿扰，推迟到窗口结束」。
+//
+// 为什么必须落一条真实记录、而不是吞掉那一天：
+//   - 用户设了勿扰，就是「这个钟点别叫我」——日报 07:00 撞上 22:00–08:00 的窗口时
+//     继续投递等于勿扰对这个渠道失效；
+//   - 但也不能静默跳过：那不叫推迟，叫丢了一天日报。用户第二天只看到「昨天没日报」。
+//     所以落 status=deferred + next_retry_at=窗口结束，由 retry worker 在窗口结束时按
+//     首次发送补投，和指标触发的 deferred 走完全同一条链路（含正文前的推迟说明句）。
+//   - trigger 保持 digest，用户在通知记录里能直接查到「昨晚的日报被推迟了、几点补发」。
+//
+// MetricID / MetricReportID 与 RecordDigestSend 一样必须 Omit（外键为 NULL）。
+func (s *NotificationRecordService) RecordDigestDeferred(configID uint, title, content string, resumeAt time.Time) (*models.NotificationRecord, error) {
+	payload, err := json.Marshal(map[string]interface{}{"title": title, "content": content})
+	if err != nil {
+		return nil, err
+	}
+	record := &models.NotificationRecord{
+		NotificationConfigID: configID,
+		Status:               models.NotificationStatusDeferred,
+		Trigger:              models.NotificationTriggerDigest,
+		RequestPayload:       string(payload),
+		ResponsePayload:      "夜间勿扰，推迟到 " + resumeAt.Format("15:04") + " 补发",
+		NextRetryAt:          &resumeAt,
+		// 这条记录本身就是一条完整日报（含整夜的汇总），折叠次数记 1：
+		// 与指标 deferred 的口径一致，补发时可说「原发生于 HH:MM」。
+		DeferredCount:  1,
+		DeferredChange: 0,
+	}
+	if err := s.db.Omit("MetricID", "MetricReportID").Create(record).Error; err != nil {
+		return nil, err
+	}
+	return record, nil
+}
+
+// CountPendingDeferredDigests 统计某产品此刻还有几条日报在等窗口结束补发。
+//
+// 用 JOIN 而不是先查渠道再汇总：渠道列表随时可能因为配置改动而变，
+// 而记录是既成事实——用户问的是「现在有几条没发出去」，不是「按当前配置应该有几条」。
+// product_notifications 有软删除，join 条件必须带 deleted_at IS NULL，否则渠道删掉后
+// 残留的 deferred 记录会永远算进「待补发」。
+func (s *NotificationRecordService) CountPendingDeferredDigests(productID uint, now time.Time) (int, error) {
+	var count int64
+	err := s.db.Table("notification_records AS r").
+		Joins("JOIN product_notifications AS n ON n.id = r.notification_config_id").
+		Where("n.product_id = ? AND n.deleted_at IS NULL", productID).
+		Where("r.status = ? AND r.trigger = ? AND r.next_retry_at > ?",
+			models.NotificationStatusDeferred, models.NotificationTriggerDigest, now).
+		Count(&count).Error
+	return int(count), err
+}
+
 // GetPendingRetries 获取待重试的记录。
 //
 // 除 retrying 外，也捞「卡住的 pending」：首次发送时先建 pending 记录、再调外部渠道，

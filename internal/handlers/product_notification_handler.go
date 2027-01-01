@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -60,9 +61,18 @@ func (h *ProductNotificationHandler) GetProductNotifications(c *gin.Context) {
 	// 产品级的「会不会收到」：页面顶部要一句话回答，而不是让用户自己数绿数红。
 	proof := services.BuildDeliveryProof(notifications, availability)
 
-	// 勿扰状态同样由服务端算好：跨午夜与服务器时区只在后端有一份实现，
-	// 前端拿浏览器时间自己算会在跨时区/跨零点时给出错误的「勿扰中」。
 	quiet := services.BuildQuietHoursStatuses(notifications, time.Now())
+
+	// 日报与勿扰互相知道：哪些渠道的日报时刻落在自己的勿扰窗口里、现在有几条
+	// deferred 日报在等补发。也是服务端算好的一次性事实，前端只负责摆文案。
+	now := time.Now()
+	pendingDeferred, pendingErr := services.NewNotificationRecordService().
+		CountPendingDeferredDigests(uint(productID), now)
+	if pendingErr != nil {
+		log.Printf("[NOTIFY] 统计待补发日报失败（产品 %d）: %v", productID, pendingErr)
+		pendingDeferred = 0
+	}
+	digestQuiet := services.BuildDigestQuietSummary(notifications, now, pendingDeferred)
 
 	c.JSON(http.StatusOK, gin.H{
 		"notifications":            notifications,
@@ -70,6 +80,7 @@ func (h *ProductNotificationHandler) GetProductNotifications(c *gin.Context) {
 		"delivery_proof":           proof,
 		"quiet_hours":              quiet,
 		"quiet_hours_active_count": countQuietHoursActive(notifications, quiet),
+		"digest_quiet":             digestQuiet,
 	})
 }
 

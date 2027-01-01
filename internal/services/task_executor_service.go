@@ -708,19 +708,40 @@ func (s *TaskExecutorService) executeDailyDigestTask(task *models.ScheduledTask)
 	if len(dues) == 0 {
 		return "无需发送的摘要", nil
 	}
-	sent, failed := 0, 0
+	sent, failed, deferredProducts, deferredChannels := 0, 0, 0, 0
 	var errs []string
 	for _, productID := range dues {
-		if _, err := svc.SendDigestForProduct(productID, time.Now()); err != nil {
+		res, err := svc.SendDigestForProduct(productID, time.Now())
+		if err != nil {
 			failed++
 			if len(errs) < 3 {
 				errs = append(errs, fmt.Sprintf("产品 %d: %v", productID, err))
 			}
 			continue
 		}
+		if res != nil && res.DeferredDigests > 0 {
+			deferredChannels += res.DeferredDigests
+		}
+		// 「成功」必须是至少有一个渠道真的送达：整产品的日报都被勿扰推迟时
+		// 记成成功，任务日志就会说发了、而用户一间没收到。
+		if res != nil && res.Delivered {
+			sent++
+			continue
+		}
+		if res != nil && res.DeferredDigests > 0 && res.DeliveryError == "" {
+			// 整产品的日报都被勿扰推迟：没有一条真正送达，不算成功。
+			deferredProducts++
+			continue
+		}
 		sent++
 	}
 	output := fmt.Sprintf("摘要发送完成: 成功 %d 个产品，失败 %d 个", sent, failed)
+	if deferredChannels > 0 {
+		// 推迟不是失败：说清楚「没立即发是因为勿扰，窗口结束会补」，
+		// 否则任务日志里「成功 1 个」加上渠道没收到，读起来像发了但其实没发。
+		output += fmt.Sprintf("，另有 %d 个产品（%d 个渠道）因夜间勿扰推迟到窗口结束补发",
+			deferredProducts, deferredChannels)
+	}
 	if len(errs) > 0 {
 		output += "；" + strings.Join(errs, "；")
 	}

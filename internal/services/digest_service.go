@@ -43,21 +43,21 @@ func NewDigestService() *DigestService {
 
 // DigestResult 是一次摘要生成的结果，供接口与任务日志展示。
 type DigestResult struct {
-	ProductID         uint   `json:"product_id"`
-	ProductName       string `json:"product_name"`
-	Title             string `json:"title"`
-	Content           string `json:"content"`
-	GrownMetrics      int    `json:"grown_metrics"`
-	DroppedMetrics    int    `json:"dropped_metrics"`
-	TriggeredEvents   int    `json:"triggered_events"`
-	SuppressedEvents  int    `json:"suppressed_events"`
+	ProductID        uint   `json:"product_id"`
+	ProductName      string `json:"product_name"`
+	Title            string `json:"title"`
+	Content          string `json:"content"`
+	GrownMetrics     int    `json:"grown_metrics"`
+	DroppedMetrics   int    `json:"dropped_metrics"`
+	TriggeredEvents  int    `json:"triggered_events"`
+	SuppressedEvents int    `json:"suppressed_events"`
 	// QuietHoursEvents 是昨日被夜间勿扰推迟、窗口结束后会补发的次数。
 	// 它计入 SuppressedEvents（确实没有在这个钟点响），但必须在正文里单独说明：
 	// 「推迟」与「不发」对用户是两件不同的事，混在一句「被挡下」里会被读成
 	// 「昨晚那波增长的消息丢了」。
-	QuietHoursEvents int `json:"quiet_hours_events"`
-	BrokenChannels    int    `json:"broken_channels"`
-	MilestonesCrossed int    `json:"milestones_crossed"` // 昨天跨过的里程碑总数
+	QuietHoursEvents  int `json:"quiet_hours_events"`
+	BrokenChannels    int `json:"broken_channels"`
+	MilestonesCrossed int `json:"milestones_crossed"` // 昨天跨过的里程碑总数
 	// StaleMetrics 是「昨天没有一条新上报、但屏幕上还挂着一个旧数字」的指标数。
 	// 它们不出现变化行，若日报也不提，用户会读成「昨天什么都没发生」——
 	// 实际可能是数据源断了，只是因为没超过 24 小时体检才没报。
@@ -65,9 +65,13 @@ type DigestResult struct {
 	// Stale 是这些指标的逐条事实：谁、多久没新数、是断流还是只是没变化。
 	Stale []DigestStaleLine `json:"stale,omitempty"`
 	// DigestRecords 是本次发送写下的独立事实记录数（每个渠道一条，trigger=digest）。
-	DigestRecords int    `json:"digest_records"`
-	Delivered     bool   `json:"delivered"`
-	DeliveryError string `json:"delivery_error,omitempty"`
+	DigestRecords int `json:"digest_records"`
+	// DeferredDigests 是其中因日报时刻落在勿扰窗口而推迟的渠道数。
+	// 单独计数：这部分没有「送达」，但在记录表里确有事实、窗口结束会补投，
+	// 与「失败了」是两件事，混进 DeliveryError 会被读成渠道坏了。
+	DeferredDigests int    `json:"deferred_digests"`
+	Delivered       bool   `json:"delivered"`
+	DeliveryError   string `json:"delivery_error,omitempty"`
 }
 
 // DigestStaleLine 是日报 stale 段里的一行：某个指标昨天没有新数据，以及原因。
@@ -497,6 +501,24 @@ func (s *DigestService) SendDigestForProduct(productID uint, now time.Time) (*Di
 
 	var firstErr error
 	for i := range targets {
+		// 日报与勿扰：这个渠道的日报时刻落在自己的勿扰窗口里时，用户明说「别叫我」。
+		// 旧实现完全不看窗口 → 「22:00–08:00 勿扰 + 07:00 日报」每天照响。
+		// 不投递、也不丢：落一条 deferred 日报记录，窗口结束由 retry worker 补投。
+		if resume, conflict := DigestQuietConflict(&targets[i], now); conflict {
+			rec, recErr := s.records.RecordDigestDeferred(targets[i].ID, res.Title, res.Content, resume)
+			if recErr != nil {
+				log.Printf("[DIGEST] 写入推迟日报记录失败（渠道 %d）: %v", targets[i].ID, recErr)
+				if firstErr == nil {
+					firstErr = recErr
+				}
+			} else {
+				res.DigestRecords++
+				res.DeferredDigests++
+				log.Printf("[DIGEST] 渠道 %d 的日报落在勿扰窗口，推迟到 %s 补发（记录 %d）",
+					targets[i].ID, resume.Format("15:04"), rec.ID)
+			}
+			continue
+		}
 		sendErr := s.notifier.SendNotification(&targets[i], res.Title, res.Content)
 		if sendErr != nil && firstErr == nil {
 			firstErr = sendErr
