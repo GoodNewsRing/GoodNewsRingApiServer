@@ -340,7 +340,7 @@ func TestSendMetricChangeNotifications_Global(t *testing.T) {
 	})
 
 	report := &models.MetricReport{Value: 150, Change: 50}
-	SendMetricChangeNotifications(*metric, report)
+	SendMetricChangeNotifications(*metric, report, nil)
 
 	var count int64
 	db.Model(&models.NotificationRecord{}).Count(&count)

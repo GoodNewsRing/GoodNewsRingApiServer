@@ -1,6 +1,7 @@
 package services
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
@@ -50,6 +51,11 @@ type DigestResult struct {
 	DroppedMetrics    int    `json:"dropped_metrics"`
 	TriggeredEvents   int    `json:"triggered_events"`
 	SuppressedEvents  int    `json:"suppressed_events"`
+	// QuietHoursEvents 是昨日被夜间勿扰推迟、窗口结束后会补发的次数。
+	// 它计入 SuppressedEvents（确实没有在这个钟点响），但必须在正文里单独说明：
+	// 「推迟」与「不发」对用户是两件不同的事，混在一句「被挡下」里会被读成
+	// 「昨晚那波增长的消息丢了」。
+	QuietHoursEvents int `json:"quiet_hours_events"`
 	BrokenChannels    int    `json:"broken_channels"`
 	MilestonesCrossed int    `json:"milestones_crossed"` // 昨天跨过的里程碑总数
 	// StaleMetrics 是「昨天没有一条新上报、但屏幕上还挂着一个旧数字」的指标数。
@@ -147,10 +153,18 @@ func (s *DigestService) BuildDigest(productID uint, now time.Time) (*DigestResul
 	database.DB.Where("product_id = ? AND created_at >= ? AND created_at < ?", product.ID, dayStart, dayEnd).
 		Find(&events)
 	for _, e := range events {
-		if strings.Contains(e.TriggerDetail, `"status":"cooldown"`) ||
-			strings.Contains(e.TriggerDetail, `"status":"not_matched"`) {
+		// 按判定状态（而不是文案）分桶：解析 JSON 一次拿全，
+		// 免得以后加一个新状态又要回来改这里，也免得只看字符串漏掉 quiet_hours。
+		var outcome models.TriggerOutcome
+		_ = json.Unmarshal([]byte(e.TriggerDetail), &outcome)
+		switch outcome.Status {
+		case models.TriggerStatusCooldown, models.TriggerStatusNotMatched:
 			res.SuppressedEvents++
-		} else {
+		case models.TriggerStatusQuietHours:
+			// 夜间勿扰：确实没在夜里响，但窗口结束会补发。
+			res.SuppressedEvents++
+			res.QuietHoursEvents++
+		default:
 			res.TriggeredEvents++
 		}
 	}
@@ -364,6 +378,10 @@ func (s *DigestService) renderDigestBody(productName string, lines []metricDiges
 	b.WriteString(fmt.Sprintf("\n昨日触发了 %d 次提醒", res.TriggeredEvents))
 	if res.SuppressedEvents > 0 {
 		b.WriteString(fmt.Sprintf("，另有 %d 次被静默期或条件挡下（可在事件页查看原因）", res.SuppressedEvents))
+	}
+	// 勿扰推迟要说清「会补发」：它是推迟不是丢弃，缺这句会被读成消息丢了。
+	if res.QuietHoursEvents > 0 {
+		b.WriteString(fmt.Sprintf("；其中 %d 次因夜间勿扰推迟，已在窗口结束后补发", res.QuietHoursEvents))
 	}
 	b.WriteString("。\n")
 	if res.BrokenChannels > 0 {

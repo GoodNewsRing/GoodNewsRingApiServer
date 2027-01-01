@@ -40,58 +40,98 @@ func NewNotificationEvaluatorWithDB(db *gorm.DB) *NotificationEvaluator {
 	}
 }
 
+// QuietHoursHold 一次指标变化被夜间勿扰窗口推迟的完整记录。
+//
+// 求值器是唯一知道「为什么这条没马上发」的地方，事件表要回答同一个问题就必须
+// 由它把结论交回来。只回一个 bool 不够：用户看到的是「3 个渠道将在 08:00 补发」，
+// 需要渠道名与补发时刻。
+type QuietHoursHold struct {
+	// Channels 被推迟的渠道名（可读，展示用）。
+	Channels []string
+	// ResumeAt 最早的那个补发时刻（各渠道窗口不同时取最早，用户最先收到的就是它）。
+	ResumeAt time.Time
+}
+
+// add 合并一次推迟。ResumeAt 取最早：日报与事件解释说的是「最早什么时候会响」，
+// 取最晚会让用户误以为要等到最后一家的窗口结束。
+func (h *QuietHoursHold) add(channel string, resume time.Time) {
+	if h == nil {
+		return
+	}
+	h.Channels = append(h.Channels, channel)
+	if resume.IsZero() {
+		return
+	}
+	if h.ResumeAt.IsZero() || resume.Before(h.ResumeAt) {
+		h.ResumeAt = resume
+	}
+}
+
 // EvaluateAndSend 评估触发条件并发送通知
 //
 // 只有计入「变化」的指标才扇出外部通知：指标被禁用、或本次上报没有变化
 // （如首条上报、数值被改写为同值）时一律不通知。此前这里不看 Enabled，
 // 也不看 Change，禁用指标仍会持续向群机器人推送，和「禁用指标只入库」的契约矛盾。
-func (e *NotificationEvaluator) EvaluateAndSend(metric models.Metric, report models.MetricReport) {
+//
+// 返回值是本次被夜间勿扰推迟的渠道汇总；没有推迟时返回 nil。
+func (e *NotificationEvaluator) EvaluateAndSend(metric models.Metric, report models.MetricReport) *QuietHoursHold {
 	if !metric.Enabled || report.Change == 0 {
-		return
+		return nil
 	}
 
 	// 获取产品信息
 	var product models.Product
 	if err := e.db.First(&product, metric.ProductID).Error; err != nil {
 		log.Printf("获取产品信息失败: %v", err)
-		return
+		return nil
 	}
 
 	// 获取该产品的所有启用的通知配置
 	var notifications []models.ProductNotification
 	if err := e.db.Where("product_id = ? AND enabled = ?", metric.ProductID, true).Find(&notifications).Error; err != nil {
 		log.Printf("获取通知配置失败: %v", err)
-		return
+		return nil
 	}
 
 	if len(notifications) == 0 {
-		return
+		return nil
 	}
 
 	// 计算旧值
 	oldValue := report.Value - report.Change
 
+	var hold *QuietHoursHold
 	// 为每个通知配置评估并发送
 	for _, notification := range notifications {
 		// 只看指定指标的通知，遇到别的指标变化直接跳过。
 		if notification.MetricID != nil && *notification.MetricID != 0 && *notification.MetricID != metric.ID {
 			continue
 		}
-		e.evaluateAndSendSingle(notification, metric, report, product, oldValue)
+		if resume, held := e.evaluateAndSendSingle(notification, metric, report, product, oldValue); held {
+			if hold == nil {
+				hold = &QuietHoursHold{}
+			}
+			hold.add(notification.Name, resume)
+		}
 	}
+	return hold
 }
 
-// evaluateAndSendSingle 评估单个通知配置并发送
+// evaluateAndSendSingle 评估单个通知配置并发送。
+//
+// 第二个返回值 held 表示「命中条件但被夜间勿扰窗口推迟」，resume 是补发时刻。
+// 调用方用它拼出一条 status=quiet_hours 的事件判定：不能让「推迟」在事件表里
+// 显示成「没响」——用户第二天收到的消息必须能追溯回这条事件。
 func (e *NotificationEvaluator) evaluateAndSendSingle(
 	notification models.ProductNotification,
 	metric models.Metric,
 	report models.MetricReport,
 	product models.Product,
 	oldValue float64,
-) {
+) (resume time.Time, held bool) {
 	// 检查触发条件
 	if !e.CheckTriggerCondition(notification, oldValue, report.Value) {
-		return
+		return time.Time{}, false
 	}
 
 	// 渲染模板
@@ -110,7 +150,7 @@ func (e *NotificationEvaluator) evaluateAndSendSingle(
 	if e.CheckCooldown(notification.ID, metric.ID, notification.CooldownMinutes) {
 		unlock()
 		log.Printf("通知被静默期抑制 (配置ID: %d, 指标ID: %d)", notification.ID, metric.ID)
-		return
+		return time.Time{}, false
 	}
 
 	// 创建占位记录
@@ -144,35 +184,43 @@ func (e *NotificationEvaluator) evaluateAndSendSingle(
 	//
 	// 同一夜同一指标只留一条：第 2、3 次变化改写已有记录的标题/正文与数值，
 	// 而不是各建一条。否则早上会收到「3 点涨了」「4 点涨了」……一串，比不开勿扰还吵。
-	if resume := quietResumeAt(&notification, time.Now()); !resume.IsZero() && status != models.NotificationStatusLocalExec {
+	quietResume := quietResumeAt(&notification, time.Now())
+	if !quietResume.IsZero() && status != models.NotificationStatusLocalExec {
 		if pending, ferr := e.recordService.FindPendingDeferred(notification.ID, metric.ID, time.Now()); ferr == nil && pending != nil {
 			if uerr := e.recordService.UpdateDeferredPayload(pending.ID, string(requestPayload), report.ID); uerr != nil {
 				log.Printf("勿扰记录折叠失败 (记录ID: %d): %v", pending.ID, uerr)
 			}
 			unlock()
-			return
+			// 折叠进已有记录：补发时刻以那条记录为准（同一夜只留一条，
+			// 事件表说的「何时补发」必须与真正会发送的时刻一致）。
+			if pending.NextRetryAt != nil {
+				return *pending.NextRetryAt, true
+			}
+			return quietResume, true
 		}
 		status = models.NotificationStatusDeferred
 		record.Status = status
-		record.NextRetryAt = &resume
+		record.NextRetryAt = &quietResume
 	}
 
 	// 保存占位记录后立刻放锁；发送本身不持锁（外部渠道可能很慢）。
 	if err := e.recordService.CreateRecord(record); err != nil {
 		unlock()
 		log.Printf("创建通知记录失败: %v", err)
-		return
+		return time.Time{}, false
 	}
 	unlock()
 
 	// 本地执行型渠道到此为止：不调 SendNotification、不进重试、不写渠道告警。
 	if IsLocalExecChannel(&notification) {
-		return
+		return time.Time{}, false
 	}
 
 	// 勿扰窗口内只落 deferred 记录，不调用外部渠道：叫醒用户的代价不可逆。
+	// 把补发时刻交给调用方：事件表要写「3 个渠道将在 08:00 送达」，
+	// 否则第二天用户收到的消息在事件页里查无此条。
 	if record.Status == models.NotificationStatusDeferred {
-		return
+		return quietResume, true
 	}
 
 	// 发送通知
@@ -184,7 +232,7 @@ func (e *NotificationEvaluator) evaluateAndSendSingle(
 		// 标成中性终态直接返回，不重试、不告警。
 		if IsLocalExecOnlyError(err) {
 			e.recordService.MarkAsLocalExec(record.ID, LocalExecNote)
-			return
+			return time.Time{}, false
 		}
 		// 发送失败，判断是否可重试。必须与 retry_worker 用同一个判断函数：
 		// 此前这里是第二份手写实现，两套规则（"invalid" vs "invalid configuration"）
@@ -213,6 +261,7 @@ func (e *NotificationEvaluator) evaluateAndSendSingle(
 		// 发送成功
 		e.recordService.MarkAsSuccess(record.ID, "success")
 	}
+	return time.Time{}, false
 }
 
 // CheckTriggerCondition 检查是否满足触发条件。
@@ -376,9 +425,14 @@ func findSubstring(s, substr string) bool {
 
 // dispatchMetricChangeNotifications 通知扇出的实现。测试可替换它以断言是否
 // 被调用，而不必真的发 HTTP。
-var dispatchMetricChangeNotifications = func(metric models.Metric, report *models.MetricReport) {
-	evaluator := NewNotificationEvaluator()
-	evaluator.EvaluateAndSend(metric, *report)
+//
+// hook 是同步路径（测试/后台重试）的回调：异步生产路径拿不到返回值，
+// 由调用方在起 goroutine 之前预置一个自己的回调来收「被勿扰推迟」的结论。
+var dispatchMetricChangeNotifications = func(metric models.Metric, report *models.MetricReport, hook func(*QuietHoursHold)) {
+	hold := NewNotificationEvaluator().EvaluateAndSend(metric, *report)
+	if hook != nil {
+		hook(hold)
+	}
 }
 
 // asyncNotificationDispatchEnabled 控制扇出是否异步。生产环境异步执行，避免
@@ -391,16 +445,42 @@ func EnableAsyncNotificationDispatch() {
 	asyncNotificationDispatchEnabled = true
 }
 
-// SendMetricChangeNotifications 发送指标变更通知（同步执行，供测试与后台重试复用）
-func SendMetricChangeNotifications(metric models.Metric, report *models.MetricReport) {
-	dispatchMetricChangeNotifications(metric, report)
+// SendMetricChangeNotifications 发送指标变更通知（同步执行，供测试与后台重试复用）。
+// hook 可为 nil；非 nil 时在扇出结束后被调用一次，参数是本次被夜间勿扰推迟的
+// 渠道汇总（没有推迟时为 nil）。
+func SendMetricChangeNotifications(metric models.Metric, report *models.MetricReport, hook func(*QuietHoursHold)) {
+	if !asyncNotificationDispatchEnabled {
+		dispatchMetricChangeNotifications(metric, report, hook)
+		return
+	}
+	// 异步但调用方要求结论：同步等一次扇出。这条路径只出现在「同步调用方」
+	// （已废弃的兼容入口）上，生产上报接口走的是下面那条。
+	holdCh := make(chan *QuietHoursHold, 1)
+	metricCopy, reportCopy := metric, *report
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("通知扇出异常: %v", r)
+				holdCh <- nil
+			}
+		}()
+		dispatchMetricChangeNotifications(metricCopy, &reportCopy, func(h *QuietHoursHold) { holdCh <- h })
+	}()
+	if hook != nil {
+		hook(<-holdCh)
+	}
 }
 
 // SendMetricChangeNotificationsAsync 在生产路径使用：把通知扇出扔到后台，
 // 上报接口只负责落库、建事件、推 WS。
-func SendMetricChangeNotificationsAsync(metric models.Metric, report *models.MetricReport) {
+//
+// hook 必须在起 goroutine 之前预置好：异步路径没有返回值，事件表要写
+// 「被勿扰推迟」只能靠这个回调。回调在后台 goroutine 里执行，**不要**在里面
+// 读写 HTTP handler 的局部变量后继续使用它们——只允许往已经建好的共享状态
+// （如带锁的结构体、channel）里写。
+func SendMetricChangeNotificationsAsync(metric models.Metric, report *models.MetricReport, hook func(*QuietHoursHold)) {
 	if !asyncNotificationDispatchEnabled {
-		dispatchMetricChangeNotifications(metric, report)
+		dispatchMetricChangeNotifications(metric, report, hook)
 		return
 	}
 	metricCopy, reportCopy := metric, *report
@@ -408,9 +488,12 @@ func SendMetricChangeNotificationsAsync(metric models.Metric, report *models.Met
 		defer func() {
 			if r := recover(); r != nil {
 				log.Printf("通知扇出异常: %v", r)
+				if hook != nil {
+					hook(nil)
+				}
 			}
 		}()
-		dispatchMetricChangeNotifications(metricCopy, &reportCopy)
+		dispatchMetricChangeNotifications(metricCopy, &reportCopy, hook)
 	}()
 }
 

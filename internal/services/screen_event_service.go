@@ -42,11 +42,44 @@ func (s *ScreenEventService) CreateScreenEventWithOutcome(productID, metricID ui
 	return s.recordAndBroadcast(productID, metricID, eventType, metricName, oldValue, newValue, change, plans, outcome)
 }
 
+// CreateScreenEventRecord 与 CreateScreenEventWithOutcome 行为一致，但返回落库后的事件：
+// 调用方需要事件 id 才能在产品通知扇出结束后补写「被夜间勿扰推迟」的判定。
+func (s *ScreenEventService) CreateScreenEventRecord(productID, metricID uint, eventType, metricName string, oldValue, newValue, change float64, plans []*models.AlertPlan, outcome *models.TriggerOutcome) (*models.ScreenEvent, error) {
+	event := buildScreenEvent(productID, metricID, eventType, metricName, oldValue, newValue, change, plans, outcome)
+	if err := database.DB.Create(event).Error; err != nil {
+		return nil, fmt.Errorf("创建大屏事件失败: %v", err)
+	}
+	log.Printf("创建大屏事件成功: %s", event.Title)
+	s.broadcastEventToWebSocket(productID, event, plans)
+	return event, nil
+}
+
 func plansOrNil(plan *models.AlertPlan) []*models.AlertPlan {
 	if plan == nil {
 		return nil
 	}
 	return []*models.AlertPlan{plan}
+}
+
+// UpdateEventTriggerDetail 把后到的触发判定写回已经落库的事件。
+//
+// 存在的理由：外部通知扇出是异步的（不让渠道超时拖死上报接口），
+// 「这次哪些渠道被夜间勿扰推迟」只有扇出结束后才知道。事件先建档、判定后补写，
+// 用户第二天收到的补发消息才能在自己的事件页里找到对应的那一条。
+//
+// 只更新 trigger_detail 一列，不重新广播：异步回调里再推一次 WS 会让前端
+// 收到两条同 id 的事件；前端下一次拉列表即可看到完整判定。
+func (s *ScreenEventService) UpdateEventTriggerDetail(eventID uint, outcome *models.TriggerOutcome) error {
+	if eventID == 0 || outcome == nil || outcome.Status == "" {
+		return nil
+	}
+	b, err := json.Marshal(outcome)
+	if err != nil {
+		return err
+	}
+	return database.DB.Model(&models.ScreenEvent{}).
+		Where("id = ?", eventID).
+		Update("trigger_detail", string(b)).Error
 }
 
 // CreateScreenEventWithAudioConfig 兼容旧调用：把 map/字符串形式的音频配置折成播报计划。
@@ -56,6 +89,20 @@ func (s *ScreenEventService) CreateScreenEventWithAudioConfig(productID, metricI
 }
 
 func (s *ScreenEventService) recordAndBroadcast(productID, metricID uint, eventType, metricName string, oldValue, newValue, change float64, plans []*models.AlertPlan, outcome *models.TriggerOutcome) error {
+	event := buildScreenEvent(productID, metricID, eventType, metricName, oldValue, newValue, change, plans, outcome)
+	if err := database.DB.Create(event).Error; err != nil {
+		return fmt.Errorf("创建大屏事件失败: %v", err)
+	}
+
+	log.Printf("创建大屏事件成功: %s", event.Title)
+
+	s.broadcastEventToWebSocket(productID, event, plans)
+	return nil
+}
+
+// buildScreenEvent 组装事件行（含标题/正文、动作与触发判定），不落库。
+// 两条落库路径（返回 error / 返回 event）共用它，避免标题文案两处漂移。
+func buildScreenEvent(productID, metricID uint, eventType, metricName string, oldValue, newValue, change float64, plans []*models.AlertPlan, outcome *models.TriggerOutcome) *models.ScreenEvent {
 	verb := "增长"
 	if change < 0 {
 		verb = "下降"
@@ -65,7 +112,7 @@ func (s *ScreenEventService) recordAndBroadcast(productID, metricID uint, eventT
 		models.FormatChange(oldValue), verb, models.FormatChange(newValue),
 		verb, models.FormatChange(absFloat(change)))
 
-	event := models.ScreenEvent{
+	event := &models.ScreenEvent{
 		ProductID: productID,
 		MetricID:  metricID,
 		EventType: eventType,
@@ -76,17 +123,9 @@ func (s *ScreenEventService) recordAndBroadcast(productID, metricID uint, eventT
 		Change:    change,
 		IsRead:    false,
 	}
-	applyPlansToEvent(&event, plans)
-	applyOutcomeToEvent(&event, outcome)
-
-	if err := database.DB.Create(&event).Error; err != nil {
-		return fmt.Errorf("创建大屏事件失败: %v", err)
-	}
-
-	log.Printf("创建大屏事件成功: %s", title)
-
-	s.broadcastEventToWebSocket(productID, &event, plans)
-	return nil
+	applyPlansToEvent(event, plans)
+	applyOutcomeToEvent(event, outcome)
+	return event
 }
 
 // absFloat 取绝对值，只用于事件文案里的「增长 5」。

@@ -419,6 +419,10 @@ func (s *MetricService) dispatchReport(metric *models.Metric, report *models.Met
 
 	oldValue := report.Value - report.Change
 
+	// 记下本次事件 id：外部通知扇出是异步的，「被夜间勿扰推迟」的结论晚到，
+	// 要按事件 id 回写（见文件末尾 quietHoursSink）。
+	var eventID uint
+
 	// 指标变化时建大屏事件并携带动作。
 	if report.Change != 0 {
 		eventType := models.EventTypeMetricUpdate
@@ -432,7 +436,7 @@ func (s *MetricService) dispatchReport(metric *models.Metric, report *models.Met
 		// 一条都没配时用指标名拼一句兜底播报，避免大屏完全哑掉；配了但未命中则保持安静。
 		// Outcome 一并落库：事件详情要能解释「这次为什么响 / 为什么没响」。
 		result := s.getAlertPlansForMetric(metric, report.Change, oldValue, report.Value)
-		if err := NewScreenEventService().CreateScreenEventWithOutcome(
+		created, err := NewScreenEventService().CreateScreenEventRecord(
 			metric.ProductID,
 			report.MetricID,
 			eventType,
@@ -442,9 +446,12 @@ func (s *MetricService) dispatchReport(metric *models.Metric, report *models.Met
 			report.Change,
 			result.Plans,
 			&result.Outcome,
-		); err != nil {
+		)
+		if err != nil {
 			// 记录错误但不影响主流程
 			log.Printf("创建screen event失败: %v", err)
+		} else {
+			eventID = created.ID
 		}
 	}
 
@@ -470,8 +477,81 @@ func (s *MetricService) dispatchReport(metric *models.Metric, report *models.Met
 
 	// 发送外部通知（如果有变化）。异步执行，避免渠道超时阻塞上报请求；
 	// 失败由 retry_worker 兜底重试。
+	//
+	// 但「命中却因夜间勿扰被推迟」这个结论要写进事件表（status=quiet_hours），
+	// 否则用户早上收到的补发消息在自己的事件页里查无此条。扇出是异步的，
+	// 结论晚到，所以先建好 sink 再起 goroutine，由回调按事件 id 回写。
+	// 等待有上限：渠道慢时宁可少一句解释，也不让上报接口被拖住。
 	if report.Change != 0 {
-		SendMetricChangeNotificationsAsync(*metric, report)
+		if eventID != 0 {
+			sink := newQuietHoursSink(NewScreenEventService())
+			SendMetricChangeNotificationsAsync(*metric, report, sink.Report)
+			sink.Listen(eventID)
+		} else {
+			SendMetricChangeNotificationsAsync(*metric, report, nil)
+		}
+	}
+}
+
+// 事件判定的回调等待上限：外部渠道慢时不能把上报接口拖住，超时就放行——
+// 拿不到结论时事件表保留原有判定，宁可少说一句，也不让上报超时。
+const quietHoursOutcomeWait = 3 * time.Second
+
+// newQuietHoursSink 为一次上报建「扇出结论 → 事件表」的桥。
+//
+// 通道在构造时就建好（缓冲 1，不会卡住后台 goroutine）；回调与等待方各持一端，
+// 因此两侧都必须并发安全。等待方自带超时，最坏情况只是少一句解释。
+func newQuietHoursSink(events *ScreenEventService) *quietHoursSink {
+	return &quietHoursSink{events: events, ch: make(chan *QuietHoursHold, 1)}
+}
+
+// quietHoursSink 收集一个指标变化在所有渠道上的勿扰结论，并回写事件表。
+type quietHoursSink struct {
+	events *ScreenEventService
+	ch     chan *QuietHoursHold
+	once   sync.Once
+}
+
+// Report 是给扇出的 hook：把本次推迟的渠道汇总送回来。没有推迟时 hold 为 nil。
+func (s *quietHoursSink) Report(hold *QuietHoursHold) {
+	if s == nil || s.ch == nil {
+		return
+	}
+	select {
+	case s.ch <- hold:
+	default:
+	}
+}
+
+// Listen 等异步扇出的结论并在拿到勿扰推迟时回写事件，超时直接返回。
+func (s *quietHoursSink) Listen(eventID uint) {
+	if s == nil || s.ch == nil || eventID == 0 {
+		return
+	}
+	var hold *QuietHoursHold
+	select {
+	case hold = <-s.ch:
+	case <-time.After(quietHoursOutcomeWait):
+		return
+	}
+	s.once.Do(func() { s.writeBack(eventID, hold) })
+}
+
+func (s *quietHoursSink) writeBack(eventID uint, hold *QuietHoursHold) {
+	if hold == nil || len(hold.Channels) == 0 {
+		return
+	}
+	outcome := &models.TriggerOutcome{
+		Status:             models.TriggerStatusQuietHours,
+		Evaluated:          len(hold.Channels),
+		QuietHoursChannels: hold.Channels,
+	}
+	if !hold.ResumeAt.IsZero() {
+		resume := hold.ResumeAt
+		outcome.ResumeAt = &resume
+	}
+	if err := s.events.UpdateEventTriggerDetail(eventID, outcome); err != nil {
+		log.Printf("回写勿扰判定失败 (事件ID: %d): %v", eventID, err)
 	}
 }
 
@@ -809,7 +889,7 @@ func (s *MetricService) generateSecureToken() (string, error) {
 // 该函数支持触发条件、静默期、重试机制等增强功能
 func (s *MetricService) sendMetricChangeNotifications(metric models.Metric, report *models.MetricReport) {
 	// 调用新的通知评估器
-	SendMetricChangeNotifications(metric, report)
+	SendMetricChangeNotifications(metric, report, nil)
 }
 
 // 注意：以下方法已废弃，HTTP Pull任务现在由统一的批量任务处理

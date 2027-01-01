@@ -64,6 +64,9 @@ const (
 	ExplanationConfigError = "config_error"
 	// ExplanationMilestone 命中且跨过里程碑/目标（fired 的加强版，带 milestone 数值）。
 	ExplanationMilestone = "milestone"
+	// ExplanationQuietHours 命中但处于夜间勿扰窗口，消息被推迟到窗口结束补发。
+	// 与 ExplanationCooldown 的分界是用户最关心的一点：「会补发」还是「不发了」。
+	ExplanationQuietHours = "quiet_hours"
 )
 
 // Explain 为一条已落库的事件生成解释。
@@ -137,6 +140,19 @@ func (e *EventExplainer) explainFromOutcome(outcome *models.TriggerOutcome, even
 		}
 		return &EventExplanation{Code: ExplanationCooldown, Status: outcome.Status, Params: params}
 
+	case models.TriggerStatusQuietHours:
+		// 夜间勿扰：说清「谁被推迟、什么时候补发」。用户早上看到补发的消息，
+		// 翻这条事件时要能对上。
+		if len(outcome.QuietHoursChannels) > 0 {
+			params["quiet_hours_channels"] = outcome.QuietHoursChannels
+			params["channel_count"] = len(outcome.QuietHoursChannels)
+		}
+		if outcome.ResumeAt != nil {
+			params["resume_at"] = outcome.ResumeAt.Format("15:04")
+			params["resume_at_full"] = outcome.ResumeAt.Format("2006-01-02 15:04")
+		}
+		return &EventExplanation{Code: ExplanationQuietHours, Status: outcome.Status, Params: params}
+
 	case models.TriggerStatusNotMatched:
 		return &EventExplanation{Code: ExplanationNotMatched, Status: outcome.Status, Params: params}
 
@@ -160,7 +176,7 @@ func (e *EventExplainer) ExplainDetail(event *models.ScreenEvent) []ExplainItem 
 	if err := json.Unmarshal([]byte(event.TriggerDetail), &outcome); err != nil {
 		return nil
 	}
-	items := make([]ExplainItem, 0, len(outcome.NotMatched)+len(outcome.Suppressed))
+	items := make([]ExplainItem, 0, len(outcome.NotMatched)+len(outcome.Suppressed)+len(outcome.QuietHoursChannels))
 	for _, name := range outcome.NotMatched {
 		reason := outcome.NotMatchedReasons[name]
 		item := ExplainItem{AlertName: name, Kind: "not_matched", ReasonCode: reason.Code, Reason: reason.Text}
@@ -173,13 +189,21 @@ func (e *EventExplainer) ExplainDetail(event *models.ScreenEvent) []ExplainItem 
 		}
 		items = append(items, item)
 	}
+	// 夜间勿扰的渠道逐条列出：与 cooldown 混在同一段里会让用户以为它们也不发了。
+	for _, name := range outcome.QuietHoursChannels {
+		item := ExplainItem{AlertName: name, Kind: "quiet_hours"}
+		if outcome.ResumeAt != nil {
+			item.ResumeAt = outcome.ResumeAt.Format("15:04")
+		}
+		items = append(items, item)
+	}
 	return items
 }
 
 // ExplainItem 一条提醒的「为什么没响」依据。
 type ExplainItem struct {
 	AlertName  string `json:"alert_name"`
-	Kind       string `json:"kind"`                  // not_matched / cooldown
+	Kind       string `json:"kind"`                  // not_matched / cooldown / quiet_hours
 	ReasonCode string `json:"reason_code,omitempty"` // 稳定代码，前端按它本地化
 	Reason     string `json:"reason,omitempty"`      // 原因原文（中文，供 AI/日志）
 	ResumeAt   string `json:"resume_at,omitempty"`

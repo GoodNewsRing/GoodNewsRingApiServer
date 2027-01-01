@@ -112,6 +112,10 @@ const (
 	TriggerStatusFallback = "fallback"
 	// TriggerStatusConfigError 读取提醒配置失败，按「不响」处理。
 	TriggerStatusConfigError = "config_error"
+	// TriggerStatusQuietHours 命中条件、也不是静默期挡的，而是此刻处于夜间勿扰窗口，
+	// 消息被推迟到窗口结束后补发。与 cooldown 区别：cooldown 是「这条不发了」，
+	// quiet_hours 是「这条晚点发」——用户第二天确实会收到，只是不在这个钟点。
+	TriggerStatusQuietHours = "quiet_hours"
 )
 
 // TriggerOutcome 一次指标变化的触发判定结果，落库到 ScreenEvent.TriggerDetail。
@@ -137,6 +141,12 @@ type TriggerOutcome struct {
 	SuppressedUntil map[string]time.Time `json:"suppressed_until,omitempty"`
 	// Milestone 本次跨过的里程碑数值（milestone / target 条件命中时），供解释文案用。
 	Milestone float64 `json:"milestone,omitempty"`
+	// QuietHoursChannels 因夜间勿扰窗口把消息推迟到窗口结束的渠道名。
+	// 与 Fired 并列展示：这条消息没被丢掉，只是约在某个钟点送到。
+	QuietHoursChannels []string `json:"quiet_hours_channels,omitempty"`
+	// ResumeAt 勿扰窗口结束（补发）时刻。Status=quiet_hours 时必填，
+	// 事件详情据此说「将于 08:00 补发」，而不是只说「被抑制」。
+	ResumeAt *time.Time `json:"resume_at,omitempty"`
 }
 
 // IsRecentlyFetched 检查是否在指定时间内已经抓取过
