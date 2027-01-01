@@ -134,6 +134,29 @@ func (e *NotificationEvaluator) evaluateAndSendSingle(
 		record.ResponsePayload = LocalExecNote
 	}
 
+	// 夜间勿扰：此刻是用户明说「别吵」的钟点。已渲染的标题/正文原样存进记录，
+	// 补发时间推到窗口结束，由 retry worker 在窗口结束时按首次发送投递。
+	// 与静默期不同：静默期是「这条不发了」，勿扰是「这条晚点发」——夜里涨的那 20 颗
+	// 星标不能凭空消失，否则用户第二天只会看到「什么都没发生」。
+	//
+	// 占位必须是 deferred 而不是 pending：GetPendingRetries 会把超 5 分钟的 pending
+	// 当作「发送中途崩溃」立刻重试，那就等于没勿扰。
+	//
+	// 同一夜同一指标只留一条：第 2、3 次变化改写已有记录的标题/正文与数值，
+	// 而不是各建一条。否则早上会收到「3 点涨了」「4 点涨了」……一串，比不开勿扰还吵。
+	if resume := quietResumeAt(&notification, time.Now()); !resume.IsZero() && status != models.NotificationStatusLocalExec {
+		if pending, ferr := e.recordService.FindPendingDeferred(notification.ID, metric.ID, time.Now()); ferr == nil && pending != nil {
+			if uerr := e.recordService.UpdateDeferredPayload(pending.ID, string(requestPayload), report.ID); uerr != nil {
+				log.Printf("勿扰记录折叠失败 (记录ID: %d): %v", pending.ID, uerr)
+			}
+			unlock()
+			return
+		}
+		status = models.NotificationStatusDeferred
+		record.Status = status
+		record.NextRetryAt = &resume
+	}
+
 	// 保存占位记录后立刻放锁；发送本身不持锁（外部渠道可能很慢）。
 	if err := e.recordService.CreateRecord(record); err != nil {
 		unlock()
@@ -144,6 +167,11 @@ func (e *NotificationEvaluator) evaluateAndSendSingle(
 
 	// 本地执行型渠道到此为止：不调 SendNotification、不进重试、不写渠道告警。
 	if IsLocalExecChannel(&notification) {
+		return
+	}
+
+	// 勿扰窗口内只落 deferred 记录，不调用外部渠道：叫醒用户的代价不可逆。
+	if record.Status == models.NotificationStatusDeferred {
 		return
 	}
 

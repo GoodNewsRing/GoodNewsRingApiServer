@@ -140,8 +140,9 @@ func (w *RetryWorker) processRetry(record *models.NotificationRecord) {
 	}
 
 	// ClaimForRetry 领取时已把 retry_count +1，这里以 +1 后的次数判断是否还有机会。
+	// 勿扰窗口里推迟的记录是「首次发送」，领取时没有加次数，判断也必须按首次算：
 	attempt := record.RetryCount + 1
-	if attempt >= maxRetries {
+	if record.Status != models.NotificationStatusDeferred && attempt >= maxRetries {
 		log.Printf("通知已达最大重试次数 (记录ID: %d, 重试次数: %d)", record.ID, record.RetryCount)
 		// 保留上一次真实错误：「已达最大重试次数」只是结论，用户要修的是
 		// 「connection refused / 状态码 401」这类根因，把它覆盖掉等于没说。
@@ -183,8 +184,8 @@ func (w *RetryWorker) processRetry(record *models.NotificationRecord) {
 			return
 		}
 
-		// 检查是否还有重试机会
-		if attempt >= maxRetries {
+		// 检查是否还有重试机会（勿扰补发是首次发送，无论 attempt 都要给第一次机会）
+		if record.Status != models.NotificationStatusDeferred && attempt >= maxRetries {
 			w.recordService.MarkAsFailed(record.ID, err.Error())
 			w.notifyChannelFailure(record.ID)
 			return

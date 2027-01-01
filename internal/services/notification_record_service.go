@@ -32,6 +32,36 @@ func (s *NotificationRecordService) CreateRecord(record *models.NotificationReco
 	return s.db.Create(record).Error
 }
 
+// FindPendingDeferred 找出该渠道对该指标「还没到补发时刻」的勿扰记录。
+//
+// 用来做夜间折叠：同一夜同一个渠道对同一个指标只留一条待补发记录，
+// 后到的变化改写它的标题/正文而不是再建一条。否则用户早上会被
+// 「凌晨 3 点涨了」「4 点又涨了」……一串消息轰炸，比不开勿扰还烦。
+func (s *NotificationRecordService) FindPendingDeferred(configID, metricID uint, now time.Time) (*models.NotificationRecord, error) {
+	var record models.NotificationRecord
+	err := s.db.Where("notification_config_id = ? AND metric_id = ? AND status = ? AND next_retry_at > ?",
+		configID, metricID, models.NotificationStatusDeferred, now).
+		Order("next_retry_at DESC").
+		First(&record).Error
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &record, nil
+}
+
+// UpdateDeferredPayload 用最新的渲染结果改写一条待补发的勿扰记录。
+func (s *NotificationRecordService) UpdateDeferredPayload(recordID uint, payload string, reportID uint) error {
+	return s.db.Model(&models.NotificationRecord{}).
+		Where("id = ? AND status = ?", recordID, models.NotificationStatusDeferred).
+		Updates(map[string]interface{}{
+			"request_payload": payload,
+			"metric_report_id": reportID,
+		}).Error
+}
+
 // UpdateRecord 更新通知记录
 func (s *NotificationRecordService) UpdateRecord(recordID uint, updates map[string]interface{}) error {
 	return s.db.Model(&models.NotificationRecord{}).Where("id = ?", recordID).Updates(updates).Error
@@ -254,10 +284,13 @@ func (s *NotificationRecordService) GetPendingRetries() ([]models.NotificationRe
 	staleBefore := now.Add(-5 * time.Minute)
 
 	err := s.db.Where(
-		"(status = ? AND next_retry_at <= ?) OR (status = ? AND created_at <= ?) OR (status = ? AND next_retry_at <= ?)",
+		"(status = ? AND next_retry_at <= ?) OR (status = ? AND created_at <= ?) OR (status = ? AND next_retry_at <= ?) OR (status = ? AND next_retry_at <= ?)",
 		models.NotificationStatusRetrying, now,
 		models.NotificationStatusPending, staleBefore,
 		models.NotificationStatusProcessing, now,
+		// 勿扰窗口里被推迟的记录：到点（next_retry_at = 窗口结束）才捞。
+		// 必须按 next_retry_at 判断而不是 created_at，否则「勿扰」会变成「延迟几分钟就发」。
+		models.NotificationStatusDeferred, now,
 	).
 		Preload("NotificationConfig").
 		Preload("Metric").
@@ -273,12 +306,18 @@ func (s *NotificationRecordService) GetPendingRetries() ([]models.NotificationRe
 // UPDATE 只在该行仍处于那个旧状态时才生效——两个 worker 同时读到 retrying，
 // 先到的把它改成 processing，后到的 WHERE 不再命中，RowsAffected=0。
 func (s *NotificationRecordService) ClaimForRetry(recordID uint, fromStatus string, until time.Time) (bool, error) {
+	// 勿扰补发是「这条通知的首次发送」，不是一次失败重试：把 retry_count +1
+	// 会吃掉本来给失败预留的次数（max_retries=1 的渠道补发失败一次就耗尽全部配额）。
+	countExpr := gorm.Expr("retry_count + 1")
+	if fromStatus == models.NotificationStatusDeferred {
+		countExpr = gorm.Expr("retry_count")
+	}
 	res := s.db.Model(&models.NotificationRecord{}).
 		Where("id = ? AND status = ?", recordID, fromStatus).
 		Updates(map[string]interface{}{
 			"status":        models.NotificationStatusProcessing,
 			"next_retry_at": until,
-			"retry_count":   gorm.Expr("retry_count + 1"),
+			"retry_count":   countExpr,
 		})
 	if res.Error != nil {
 		return false, res.Error

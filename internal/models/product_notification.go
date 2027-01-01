@@ -82,6 +82,15 @@ type ProductNotification struct {
 	// 静默期配置（分钟）
 	CooldownMinutes int `json:"cooldown_minutes" gorm:"default:0"`
 
+	// 夜间勿扰窗口（HH:MM，服务器本地时区，支持跨午夜如 22:00–08:00）。
+	//
+	// 静默期管「同一指标别连续刷屏」，勿扰窗口管「这个钟点我不想被叫醒」：
+	// 配 60 分钟静默期，整夜仍会每小时响一次。窗口内命中条件不立即发送，
+	// 落 deferred 记录并把补发时间推到窗口结束，醒来后收到的是「昨晚涨了多少」。
+	QuietHoursEnabled bool   `json:"quiet_hours_enabled" gorm:"default:false"`
+	QuietHoursStart   string `json:"quiet_hours_start" gorm:"type:varchar(5)"`
+	QuietHoursEnd     string `json:"quiet_hours_end" gorm:"type:varchar(5)"`
+
 	// 自定义模板
 	TitleTemplate   string `json:"title_template" gorm:"type:text"`   // 标题模板
 	ContentTemplate string `json:"content_template" gorm:"type:text"` // 内容模板

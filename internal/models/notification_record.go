@@ -22,6 +22,12 @@ const (
 	// 并让可用性判定把一条从未验证过的渠道读成「可用」），也不能记 failed（失败语义是
 	// 「本该送达却没送到」，会触发渠道告警与体检红灯）。它不进重试队列，不计入失败率。
 	NotificationStatusLocalExec = "local_exec"
+	// NotificationStatusDeferred 是「夜间勿扰窗口」里被推迟的记录：
+	// 触发条件已经命中，但此刻是用户明确说了「别吵」的钟点。
+	// 它不是失败（渠道没坏），也不是成功（还没送达），更不是本地执行。
+	// next_retry_at 存补发时刻（窗口结束），重试 worker 到点后按「首次发送」
+	// 处理——不计重试次数，失败也从第一轮退避开始。
+	NotificationStatusDeferred = "deferred"
 )
 
 // NotificationRecord 通知发送记录
