@@ -24,6 +24,9 @@ type h1MomentumBody struct {
 				Speed            float64  `json:"speed"`
 				PrevSpeed        float64  `json:"prev_speed"`
 				TargetValue      float64  `json:"target_value"`
+				TargetReached    bool     `json:"target_reached"`
+				TargetReachedAt  *string  `json:"target_reached_at"`
+				TargetReachedVal *float64 `json:"target_reached_value"`
 				Remaining        *float64 `json:"remaining"`
 				EtaDays          *int     `json:"eta_days"`
 				NextMilestone    float64  `json:"next_milestone"`
@@ -123,6 +126,67 @@ func TestH1WorkbenchMomentumHasData(t *testing.T) {
 	}
 	if m.NextMilestone != 300 {
 		t.Fatalf("next_milestone = %v, want 300", m.NextMilestone)
+	}
+}
+
+// 目标已达成：接口带 target_reached + 达成时刻 + 达成值，且不再给 remaining/eta。
+//
+// 这是任务里「达成信息可查（接口或战报字段带达成日与达成值）」的接口侧证据：
+// 前端动量卡与建议卡都读这几个字段，缺一个就只能继续显示「还差」。
+func TestH1WorkbenchMomentumTargetReached(t *testing.T) {
+	db := setupTestDBForH1(t)
+	user := h1CreateUser(t, db, "wb-mom-hit", "wb-mom-hit@example.com")
+	product := h1CreateProduct(t, db, user, "达成产品")
+	metric := models.Metric{ProductID: product.ID, Name: "成单量", Unit: "单", Type: "custom", Enabled: true, TargetValue: 200}
+	if err := db.Create(&metric).Error; err != nil {
+		t.Fatalf("create metric: %v", err)
+	}
+	// 每天 +20，从 14 天前到昨天：100 → 380，中途（第 6 天）越过 200。
+	now := time.Now().In(time.Local)
+	day := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.Local)
+	var crossedAt time.Time
+	for i := 14; i >= 1; i-- {
+		at := day.AddDate(0, 0, -i)
+		value := 100 + float64(14-i)*20
+		if crossedAt.IsZero() && value >= 200 {
+			crossedAt = at
+		}
+		if err := db.Create(&models.MetricReport{
+			MetricID: metric.ID, ProductID: product.ID, UserID: user.ID,
+			Value: value, CreatedAt: at,
+		}).Error; err != nil {
+			t.Fatalf("create report: %v", err)
+		}
+	}
+
+	handler := NewWorkbenchHandler()
+	c, w := h1NewContext("GET", "/api/workbench/overview", nil)
+	h1SetUser(c, user)
+	handler.GetOverview(c)
+	h1ExpectStatus(t, w, 200)
+
+	got := h1DecodeMomentum(t, w.Body.Bytes()).Overview.Momentum
+	if got.Code != "has_data" || len(got.Metrics) != 1 {
+		t.Fatalf("code = %q metrics = %d，want has_data/1：%s", got.Code, len(got.Metrics), w.Body.String())
+	}
+	m := got.Metrics[0]
+	if !m.TargetReached {
+		t.Fatalf("target_reached = false，want true（当前 380 >= 目标 200）")
+	}
+	if m.TargetReachedAt == nil {
+		t.Fatalf("达成后必须带 target_reached_at")
+	}
+	if want := crossedAt.In(time.Local).Format(time.RFC3339); *m.TargetReachedAt != want {
+		t.Fatalf("target_reached_at = %q, want %q（第一条越过目标的上报）", *m.TargetReachedAt, want)
+	}
+	if m.TargetReachedVal == nil || *m.TargetReachedVal != 200 {
+		t.Fatalf("target_reached_value = %v, want 200（跨越那一刻的值）", m.TargetReachedVal)
+	}
+	if m.Remaining != nil {
+		t.Fatalf("达成后 remaining 必须是 null：%v", *m.Remaining)
+	}
+	if m.EtaDays != nil {
+		t.Fatalf("达成后 eta_days 必须是 null：%v", *m.EtaDays)
 	}
 }
 

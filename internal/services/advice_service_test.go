@@ -225,6 +225,63 @@ func completeAdvanceCompare(t *testing.T, db *gorm.DB, userID, productID uint, f
 	addAdvanceCompareWidget(t, db, userID, first.ID, second.ID)
 }
 
+// 目标达成后：不再出「还差 X 到目标 / 照此 N 天后达成」类建议，改说完成态。
+//
+// 这条锁的是任务里那句「建议层在达成后不再输出『还差 X 到目标』类建议，改为完成态」：
+// 同一个指标以前会出 target_near，现在必须只剩 target_reached 一条。
+func TestAdviceTargetReachedReplacesTargetNear(t *testing.T) {
+	db, userID, productID := adviceSetup(t)
+	metric := addAdviceMetric(t, db, productID, "成单量", 100, true)
+
+	// 每天 +10，最近收盘 190：已经越过目标 100（达成态），不再是「1 天后达成」。
+	momentumCurve(t, db, metric.ID, productID, 14, 1, 60, 10)
+
+	out := NewAdviceServiceWithDB(db).BuildToday(userID, time.Now())
+	var reached *Advice
+	for i := range out.Advices {
+		switch out.Advices[i].Code {
+		case AdviceTargetNear:
+			t.Fatalf("达成后不该再出 target_near：%+v", out.Advices[i])
+		case AdviceTargetReached:
+			reached = &out.Advices[i]
+		}
+	}
+	if reached == nil {
+		t.Fatalf("期望有 target_reached 完成态建议：%+v", out.Advices)
+	}
+	if reached.Params["target"] != float64(100) {
+		t.Fatalf("target = %v, want 100", reached.Params["target"])
+	}
+	if reached.Priority != advicePriorityReached {
+		t.Fatalf("priority = %d, want %d", reached.Priority, advicePriorityReached)
+	}
+	if reached.Path == "" {
+		t.Fatalf("完成态建议仍要能点进指标页去改目标值")
+	}
+	// 前端按 title_code 本地化，code 与 title_code 必须一致。
+	if reached.TitleCode != AdviceTargetReached {
+		t.Fatalf("title_code = %q, want %q", reached.TitleCode, AdviceTargetReached)
+	}
+}
+
+// 服务端给日报/AI 拼的中文句子：达成态说「已于 X 月 X 日达成目标」，不说还差。
+func TestAdviceSentenceTargetReached(t *testing.T) {
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.Local)
+	sentence := AdviceSentence(Advice{
+		Code: AdviceTargetReached, TitleCode: AdviceTargetReached,
+		MetricName: "成单量", Params: map[string]interface{}{
+			"target":     float64(100),
+			"reached_at": at.Format(time.RFC3339),
+		},
+	})
+	if strings.Contains(sentence, "还差") || strings.Contains(sentence, "天后") {
+		t.Fatalf("达成后不该再说还差/几天后：%q", sentence)
+	}
+	if !strings.Contains(sentence, "12 月 20 日") || !strings.Contains(sentence, "达成目标 100") {
+		t.Fatalf("达成句要带达成日与目标值：%q", sentence)
+	}
+}
+
 // 全绿：产品、指标、提醒、渠道、事件都有，渠道健康 → all_clear 正面结论。
 func TestAdviceAllClear(t *testing.T) {
 	db, userID, productID := adviceSetup(t)

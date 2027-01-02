@@ -52,6 +52,8 @@ const (
 	AdviceTargetNear = "target_near"
 	// AdviceTargetOffTrack 按当前速度赶不上目标日期。
 	AdviceTargetOffTrack = "target_off_track"
+	// AdviceTargetReached 目标已经达成：完成态，不再催「还差多少」。
+	AdviceTargetReached = "target_reached"
 	// AdviceAllClear 没有可做的问题。
 	AdviceAllClearCode = "all_clear"
 	// AdviceDigestOff 有可用渠道但没开每日摘要：留存锚点等于没接。
@@ -100,6 +102,9 @@ const (
 	// advicePriorityAdvanced 是「响过之后还能更好」的进阶项（静默期等）：
 	// 它既不会让提醒漏响，也不影响今天的数据结论，排在上手/日报之后、预测类之前。
 	advicePriorityAdvanced = 4
+	// advicePriorityReached 是「目标已达成」的完成态：这不是待办，排在所有预测类之后，
+	// 「今天必须动手」的事项不会因为它被挤掉。
+	advicePriorityReached = 5
 )
 
 // adviceLimit 建议卡最多展示的条目数：超过 5 条就不再是「今天做什么」，而是一份报表。
@@ -580,6 +585,24 @@ func adviceFromMomentum(metric MomentumMetric) (Advice, bool) {
 	}
 	base.Path = adviceMetricPath(metric.ProductID, metric.MetricID)
 
+	// 目标已达成：不再给「还差 X」类建议，改说完成态——目标是过去了的事实，
+	// 继续催「还差」等于把用户做到的事说成没做到。达成后的下一步是「定下一个」或
+	// 「看别的指标」，所以这条建议仍带路径，能点进指标页去改目标值。
+	if metric.TargetValue > 0 && metric.TargetReached {
+		params["target"] = metric.TargetValue
+		if metric.TargetReachedAt != nil && *metric.TargetReachedAt != "" {
+			params["reached_at"] = *metric.TargetReachedAt
+		}
+		if metric.TargetReachedValue != nil {
+			params["reached_value"] = *metric.TargetReachedValue
+		}
+		out := base
+		out.Code = AdviceTargetReached
+		out.TitleCode = AdviceTargetReached
+		// 排在预测类之后：这是「已经好了」，不是「今天必须动手」。
+		out.Priority = advicePriorityReached
+		return out, true
+	}
 	// 目标临门：有目标、按当前速度几天内能达成 → 值得今天就盯一下。
 	if metric.TargetValue > 0 && metric.EtaDays != nil && *metric.EtaDays <= adviceMilestoneEtaDays {
 		params["days"] = *metric.EtaDays
@@ -748,6 +771,16 @@ func AdviceSentence(a Advice) string {
 	case AdviceMomentumMilestone:
 		return fmt.Sprintf("「%s」照当前速度约 %d 天后跨过 %s（还差 %s%s）——值得盯一下",
 			metric, int(num("days")), formatDigestNumber(num("milestone")), formatDigestNumber(num("remaining")), unit)
+	case AdviceTargetReached:
+		// 完成态必须说「已经做到」，不能留「还差 0」这种读起来像没做完的句子。
+		if at := str("reached_at"); at != "" {
+			if t, err := time.Parse(time.RFC3339, at); err == nil {
+				return fmt.Sprintf("「%s」已于 %s 达成目标 %s——可以定下一个目标了",
+					metric, t.In(time.Local).Format("1 月 2 日"), formatDigestNumber(num("target")))
+			}
+		}
+		return fmt.Sprintf("「%s」已经达成目标 %s——可以定下一个目标了",
+			metric, formatDigestNumber(num("target")))
 	case AdviceTargetNear:
 		return fmt.Sprintf("「%s」照当前速度约 %d 天后达成目标 %s（还差 %s%s）——临门一脚",
 			metric, int(num("days")), formatDigestNumber(num("target")), formatDigestNumber(num("remaining")), unit)

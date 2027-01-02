@@ -123,10 +123,13 @@ func TestTodayStoryHighlightsNewRecord(t *testing.T) {
 // 目标是最好的一类高光：首次达到目标时点名。
 func TestTodayStoryHighlightsTargetReached(t *testing.T) {
 	db, productID, metricID := storySetup(t)
-	createStoryReport(t, db, metricID, productID, 1900, time.Now().AddDate(0, 0, -1))
-	createStoryReport(t, db, metricID, productID, 2000, time.Now())
+	// 时间基准固定到当天中午，避免凌晨跑测试时「昨天」落到两天前。
+	nowLocal := time.Now()
+	base := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 12, 0, 0, 0, nowLocal.Location())
+	createStoryReport(t, db, metricID, productID, 1900, base.AddDate(0, 0, -1))
+	createStoryReport(t, db, metricID, productID, 2100, base)
 
-	story := NewTodayStoryServiceWithDB(db).BuildTodayStory([]uint{productID}, time.Now())
+	story := NewTodayStoryServiceWithDB(db).BuildTodayStory([]uint{productID}, base)
 	if story.Code != StoryHighlights {
 		t.Fatalf("code = %q, want highlights: %+v", story.Code, story.Highlights)
 	}
@@ -136,6 +139,29 @@ func TestTodayStoryHighlightsTargetReached(t *testing.T) {
 	}
 	if h.Milestone != 2000 {
 		t.Fatalf("milestone = %v, want 2000（目标值）", h.Milestone)
+	}
+	// 达成时刻与达成值必须来自「第一条越过目标的那条上报」，而不是今天最大值或今天任意一条。
+	if h.At != base.In(time.Local).Format(time.RFC3339) {
+		t.Fatalf("at = %q, want %q（首条达标上报时刻）", h.At, base.In(time.Local).Format(time.RFC3339))
+	}
+	if h.To != 2100 {
+		t.Fatalf("to = %v, want 2100（跨越那一刻实际到的值）", h.To)
+	}
+}
+
+// 今天报了但没跨过目标：高光还是 new_record/纯更新，不能提前说「达成目标」。
+func TestTodayStoryDoesNotClaimTargetBeforeReaching(t *testing.T) {
+	db, productID, metricID := storySetup(t)
+	nowLocal := time.Now()
+	base := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 12, 0, 0, 0, nowLocal.Location())
+	createStoryReport(t, db, metricID, productID, 1000, base.AddDate(0, 0, -1))
+	createStoryReport(t, db, metricID, productID, 1500, base)
+
+	story := NewTodayStoryServiceWithDB(db).BuildTodayStory([]uint{productID}, base)
+	for _, h := range story.Highlights {
+		if h.Code == HighlightTargetReached {
+			t.Fatalf("1500 < 目标 2000，不该说达成目标：%+v", h)
+		}
 	}
 }
 

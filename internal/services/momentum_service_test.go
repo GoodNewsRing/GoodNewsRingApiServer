@@ -5,6 +5,7 @@ package services
 // 而不编「加速 N%」、ETA 只在正速度时出现，且目标日能判是否按期达成。
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -244,6 +245,41 @@ func TestMomentumTargetAlreadyReached(t *testing.T) {
 	}
 	if m.Remaining != nil {
 		t.Fatalf("已达成目标不该有 remaining：%v", *m.Remaining)
+	}
+	if !m.TargetReached {
+		t.Fatalf("target_reached = false，want true（最新值 150 >= 目标 50）")
+	}
+	if m.TargetReachedAt == nil {
+		t.Fatalf("达成后必须带达成时刻")
+	}
+	if m.TargetReachedValue == nil || *m.TargetReachedValue != 100 {
+		t.Fatalf("target_reached_value = %v, want 100（首条达标上报的值）", m.TargetReachedValue)
+	}
+	if m.OnTrack != nil {
+		t.Fatalf("达成后不该再给 on_track：%v", *m.OnTrack)
+	}
+}
+
+// 达成后动量句说完成态，不再说「还差多少 / 几天后到」。
+func TestMomentumSentenceTargetReached(t *testing.T) {
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.Local)
+	atStr := at.In(time.Local).Format(time.RFC3339)
+	sentence := MomentumSentence(MomentumMetric{
+		Code: MomentumSteady, MetricName: "成单量", ProductName: "动量产品", Unit: "单",
+		Current: 150, Speed: 5, TargetValue: 100,
+		TargetReached: true, TargetReachedAt: &atStr,
+	})
+	if strings.Contains(sentence, "天后达成目标") || strings.Contains(sentence, "还差") {
+		t.Fatalf("达成后不该再说还差/几天后达成：%q", sentence)
+	}
+	if !strings.Contains(sentence, "已达成目标 100") {
+		t.Fatalf("达成态必须说「已达成目标 100」：%q", sentence)
+	}
+	if !strings.Contains(sentence, "2026 年 12 月 20 日") {
+		t.Fatalf("达成态要带达成日：%q", sentence)
+	}
+	if !strings.Contains(sentence, "当前 150单") {
+		t.Fatalf("达成态要带当前值：%q", sentence)
 	}
 }
 

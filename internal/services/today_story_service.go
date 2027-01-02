@@ -85,6 +85,8 @@ type TodayStory struct {
 // TodayStoryService 生成今日战报。
 type TodayStoryService struct {
 	db *gorm.DB
+	// targetAch 提供目标达成的「首次时刻」，避免战报与动量卡各算一遍。
+	targetAch *TargetAchievementService
 }
 
 func NewTodayStoryService() *TodayStoryService {
@@ -92,7 +94,7 @@ func NewTodayStoryService() *TodayStoryService {
 }
 
 func NewTodayStoryServiceWithDB(db *gorm.DB) *TodayStoryService {
-	return &TodayStoryService{db: db}
+	return &TodayStoryService{db: db, targetAch: NewTargetAchievementServiceWithDB(db)}
 }
 
 const (
@@ -249,8 +251,16 @@ func (s *TodayStoryService) highlights(
 				out = append(out, base)
 			}
 		case metric.TargetValue > 0 && prior.PriorMax < metric.TargetValue && maxToday >= metric.TargetValue:
+			// 首次达标用「第一条越过目标的那条上报」当作事实来源，与动量卡/建议层
+			// 走同一个 TargetAchievementService，三处说的达成时刻必须一致。
 			base.Code = HighlightTargetReached
 			base.Milestone = metric.TargetValue
+			if ach := s.targetAch.Of(&metric); ach.ReachedAt != nil {
+				base.At = ach.ReachedAt.In(time.Local).Format(time.RFC3339)
+				if ach.ReachedValue != nil {
+					base.To = *ach.ReachedValue
+				}
+			}
 			out = append(out, base)
 		case maxToday > prior.PriorMax:
 			// 档位口径与提醒播报 / 日报摘要一致（models.MilestoneValue，默认整百）：

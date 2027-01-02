@@ -129,6 +129,61 @@ func TestAIContextCarriesMomentumAndAdvice(t *testing.T) {
 	}
 }
 
+// 达成目标的产品：日报动量段与建议段都说「已达成」，没有「还差」。
+//
+// 任务要求「战报高光与日报摘要都显示『达成目标』且与工位口径一致」——这条锁摘要侧，
+// 句子仍必须逐字等于首页动量卡 / 建议卡用的那两句（同源而不是另写一套）。
+func TestDigestSaysTargetReachedNotRemaining(t *testing.T) {
+	db, _, product, metric := aiMomentumAdviceFixture(t)
+	// 给指标设目标 200：fixture 的曲线上涨到 190+30*7=400，中途越过 200。
+	if err := db.Model(metric).Update("target_value", 200).Error; err != nil {
+		t.Fatalf("set target: %v", err)
+	}
+	now := time.Now()
+
+	res, err := NewDigestService().BuildDigest(product.ID, now)
+	if err != nil {
+		t.Fatalf("build digest: %v", err)
+	}
+	if !strings.Contains(res.Content, "已达成目标 200") {
+		t.Fatalf("摘要必须说「已达成目标 200」：\n%s", res.Content)
+	}
+	if strings.Contains(res.Content, "天后达成目标") || strings.Contains(res.Content, "还差 ") {
+		t.Fatalf("达成后摘要不该再说「还差 X / 几天后达成」：\n%s", res.Content)
+	}
+
+	momentum := NewMomentumServiceWithDB(db).BuildMomentum([]uint{product.ID}, now)
+	if momentum == nil || len(momentum.Metrics) == 0 {
+		t.Fatalf("动量服务没有给出结论：%+v", momentum)
+	}
+	sentence := MomentumSentence(momentum.Metrics[0])
+	if !strings.Contains(sentence, "已达成目标 200") {
+		t.Fatalf("动量句与摘要口径不一致：%q", sentence)
+	}
+	if !strings.Contains(res.Content, sentence) {
+		t.Fatalf("摘要里的动量句与首页不同源：want %q\n%s", sentence, res.Content)
+	}
+
+	// 建议层：同一份动量事实喂给 adviceFromMomentum，必须产出完成态而不是「还差」。
+	// （直接调派生函数，不经过 BuildToday 的 5 条截断——那是排序问题，不是口径问题。）
+	mAdvice, ok := adviceFromMomentum(momentum.Metrics[0])
+	if !ok {
+		t.Fatalf("达成后 adviceFromMomentum 应给出建议")
+	}
+	if mAdvice.Code != AdviceTargetReached {
+		t.Fatalf("code = %q, want %q（达成后不该再出 target_near/off_track）", mAdvice.Code, AdviceTargetReached)
+	}
+	adviceSentence := AdviceSentence(mAdvice)
+	if strings.Contains(adviceSentence, "还差") {
+		t.Fatalf("达成后的建议句不该说「还差」：%q", adviceSentence)
+	}
+	// 摘要里的建议段必须与首页建议卡说同一句话（若该条进得了摘要）。
+	if strings.Contains(res.Content, "今天建议：") &&
+		!strings.Contains(res.Content, "达成目标") {
+		t.Fatalf("建议段已出现却没有达成句：\n%s", res.Content)
+	}
+}
+
 // 摘要必须同时含「动量」与「今天建议」段，且句子与首页服务算出的结论逐字一致。
 func TestDigestCarriesMomentumAndAdviceSameSource(t *testing.T) {
 	db, owner, product, _ := aiMomentumAdviceFixture(t)

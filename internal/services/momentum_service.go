@@ -81,6 +81,14 @@ type MomentumMetric struct {
 
 	// TargetValue 目标值（0 表示未设）。
 	TargetValue float64 `json:"target_value,omitempty"`
+	// TargetReached 当前值是否已达到目标。达成后不再给「还差多少 / 几天后达成」——
+	// 这两句挂在已达成的指标上会一直重复，把「做到了」说成「还没到」。
+	TargetReached bool `json:"target_reached"`
+	// TargetReachedAt / TargetReachedValue 是首次跨过目标的那一刻与那个值，
+	// 派生自 MetricReport（第一条 >= 目标的记录），不新增表：
+	// 「什么时候达成的」是用户最想回看的事实。
+	TargetReachedAt    *string  `json:"target_reached_at,omitempty"`
+	TargetReachedValue *float64 `json:"target_reached_value,omitempty"`
 	// Remaining 离目标还差多少（已达成或未设目标时为 nil）。
 	Remaining *float64 `json:"remaining,omitempty"`
 	// EtaDays 按当前速度预计几天后达到目标；速度为 0/负、无目标、已达成时为 nil。
@@ -105,6 +113,8 @@ type Momentum struct {
 // MomentumService 计算动量结论。
 type MomentumService struct {
 	db *gorm.DB
+	// targetAch 提供目标达成事实：达成与否是「现在」的状态，不能只从窗口内的收盘值推。
+	targetAch *TargetAchievementService
 }
 
 func NewMomentumService() *MomentumService {
@@ -112,7 +122,7 @@ func NewMomentumService() *MomentumService {
 }
 
 func NewMomentumServiceWithDB(db *gorm.DB) *MomentumService {
-	return &MomentumService{db: db}
+	return &MomentumService{db: db, targetAch: NewTargetAchievementServiceWithDB(db)}
 }
 
 func (s *MomentumService) dbOrGlobal() *gorm.DB {
@@ -338,9 +348,20 @@ func (s *MomentumService) buildMomentumMetric(db *gorm.DB, m models.Metric, p mo
 	}
 
 	item.NextMilestone = nextMilestoneOf(item.Current, milestoneStep)
+	// 目标达成是「现在的事实」，与速度无关：达成的指标不再给 remaining / eta / on_track，
+	// 否则卡片会一边显示「已达成」一边催「还差 X」。
+	// 判定走 TargetAchievementService，与指标详情接口、建议层、日报同一口径。
+	if m.TargetValue > 0 {
+		ach := s.targetAch.Of(&m)
+		item.TargetReached = ach.Reached
+		if ach.ReachedAt != nil {
+			item.TargetReachedAt = formatRFC3339Ptr(*ach.ReachedAt)
+			item.TargetReachedValue = ach.ReachedValue
+		}
+	}
 	// 目标离得有多远与速度无关：速度 0 时也算得出来（「还差 4,600，最近没在动」），
 	// 只是不给 ETA——不能预测一个根本不会到来的日子。
-	if m.TargetValue > 0 && item.Current < m.TargetValue {
+	if m.TargetValue > 0 && !item.TargetReached && item.Current < m.TargetValue {
 		remaining := m.TargetValue - item.Current
 		item.Remaining = &remaining
 	}
@@ -473,6 +494,17 @@ func MomentumSentence(m MomentumMetric) string {
 	}
 
 	switch {
+	case m.TargetReached && m.TargetValue > 0:
+		// 达成态说完成的事，不再说「还差多少/几天后到」：目标已经过去了。
+		head += fmt.Sprintf("，已达成目标 %s", formatDigestNumber(m.TargetValue))
+		if m.TargetReachedAt != nil && *m.TargetReachedAt != "" {
+			if at, err := time.Parse(time.RFC3339, *m.TargetReachedAt); err == nil {
+				head += fmt.Sprintf("（%s 达成）", at.In(time.Local).Format("2006 年 1 月 2 日"))
+			}
+		}
+		if m.Current > m.TargetValue {
+			head += fmt.Sprintf("，当前 %s%s", formatDigestNumber(m.Current), unit)
+		}
 	case m.TargetValue > 0 && m.EtaDays != nil:
 		head += fmt.Sprintf("，照这个速度约 %d 天后达成目标 %s", *m.EtaDays, formatDigestNumber(m.TargetValue))
 		if m.OnTrack != nil && !*m.OnTrack {
