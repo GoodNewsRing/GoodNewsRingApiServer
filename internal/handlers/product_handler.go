@@ -551,7 +551,7 @@ func (h *ProductHandler) GetWebhookURL(c *gin.Context) {
 		"webhook_token":             product.WebhookToken,
 		"webhook_secret_set":        secretSet,
 		"webhook_secret_updated_at": product.WebhookSecretUpdatedAt,
-		"instructions":              "将此URL配置到您的GitHub仓库的Webhook设置中，选择'application/json'格式，并选择您需要监听的事件（如push、star、fork、issues、pull_request等），并把 Secret 填成这里生成的签名密钥，否则任何人都能伪造事件。",
+		"instructions":              "将此URL配置到您的GitHub仓库的Webhook设置中，Content type 选择'application/json'。已接入的事件：star（新增/取消分开标注）、fork、issues、pull_request、release（按 tag 累计发布次数，需先在指标里建 GitHub Releases）、ping（自检）、push（明确跳过）。其它事件会返回 ignored 说明而不是假装处理成功；每次投递的响应体都带 event/action/inserted，可直接在 GitHub 的 Recent Deliveries 里核对。请把 Secret 填成这里生成的签名密钥，否则任何人都能伪造事件。",
 	})
 }
 

@@ -669,7 +669,15 @@ func (h *MetricHandler) SyncGitHubData(c *gin.Context) {
 		return
 	}
 
-	// 检查是否是GitHub类型的指标
+	// 检查是否是GitHub类型的指标。
+	// github_release 是事件型（由 release webhook 累计），GitHub 快照接口里没有
+	// 「历史发布总数」这一项，手动同步取不到数，必须明确拒绝而不是发一条 0。
+	if metric.Type == "github_release" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "GitHub Releases 是事件型指标：只由 release webhook 累计，不能手动同步",
+		})
+		return
+	}
 	if !isGitHubMetricType(metric.Type) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "This metric is not a GitHub metric type"})
 		return
