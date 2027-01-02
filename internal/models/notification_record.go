@@ -46,15 +46,27 @@ type NotificationRecord struct {
 	DeferredCount  int     `json:"deferred_count" gorm:"default:0"`
 	DeferredChange float64 `json:"deferred_change" gorm:"default:0"`
 	// Trigger 标记真实发送还是手动测试：早期记录没有该列，回填为 metric。
-	Trigger         string         `json:"trigger" gorm:"type:varchar(20);not null;default:'metric'"`
-	RequestPayload  string         `json:"request_payload" gorm:"type:text"`
-	ResponsePayload string         `json:"response_payload" gorm:"type:text"`
-	ErrorMessage    string         `json:"error_message" gorm:"type:text"`
-	RetryCount      int            `json:"retry_count" gorm:"default:0"`
-	NextRetryAt     *time.Time     `json:"next_retry_at" gorm:"index"`
-	CreatedAt       time.Time      `json:"created_at"`
-	UpdatedAt       time.Time      `json:"updated_at"`
-	DeletedAt       gorm.DeletedAt `json:"deleted_at" gorm:"index"`
+	Trigger         string `json:"trigger" gorm:"type:varchar(20);not null;default:'metric'"`
+	RequestPayload  string `json:"request_payload" gorm:"type:text"`
+	ResponsePayload string `json:"response_payload" gorm:"type:text"`
+	ErrorMessage    string `json:"error_message" gorm:"type:text"`
+
+	// DeliveredByNotificationID 是「这条消息最终由哪个渠道送出」。
+	//
+	// NotificationConfigID 记的是「按哪条渠道的规则触发、在哪条记录下追踪」，
+	// 主渠道坏掉、后备渠道送出时两者会不一样。用户点开一条 success 记录，
+	// 看到的是主渠道的名字却不知道它其实没发出去——这不叫送达，叫误会。
+	// 0 表示老记录（由 NotificationConfigID 自己送出），读侧按它回落。
+	DeliveredByNotificationID uint `json:"delivered_by_notification_id,omitempty" gorm:"default:0"`
+	// FallbackAttempts 是这次投递里「成功的渠道之外，试过并失败的渠道」的轨迹快照
+	// （JSON 数组，见 FallbackTrace）。只在走过兜底链时写，普通记录为空：
+	// 记录页要能区分「主力失败但备用送达」和「全都失败」，前者必须留下谁坏了。
+	FallbackAttempts string         `json:"fallback_attempts" gorm:"type:text"`
+	RetryCount       int            `json:"retry_count" gorm:"default:0"`
+	NextRetryAt      *time.Time     `json:"next_retry_at" gorm:"index"`
+	CreatedAt        time.Time      `json:"created_at"`
+	UpdatedAt        time.Time      `json:"updated_at"`
+	DeletedAt        gorm.DeletedAt `json:"deleted_at" gorm:"index"`
 
 	// 关联关系
 	NotificationConfig ProductNotification `json:"notification_config" gorm:"foreignKey:NotificationConfigID"`
@@ -103,6 +115,14 @@ type NotificationStats struct {
 	LastFailureAt     *time.Time `json:"last_failure_at"`
 	LastError         string     `json:"last_error"`
 	Availability      string     `json:"availability"`
+
+	// DeliveredAsFallback 表示「最近一次成功」是作为别的渠道的后备送出的。
+	// 用户要看的是「它自己还发不发得动」，把「替别人送过一次」读成「它好了」
+	// 会让一条从没成功过的主渠道一直显示正常。
+	DeliveredAsFallback bool `json:"delivered_as_fallback"`
+	// FallbackForNames 是这条渠道作为后备时，替哪几个主渠道兜过底（启用渠道名）。
+	// 列表页据此直接说「它正在给 X 兜底」，而不必让用户点进每条记录去翻。
+	FallbackForNames []string `json:"fallback_for_names"`
 }
 
 // 渠道可用性判定结果

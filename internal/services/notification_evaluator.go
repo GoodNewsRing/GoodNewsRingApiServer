@@ -101,13 +101,34 @@ func (e *NotificationEvaluator) EvaluateAndSend(metric models.Metric, report mod
 	oldValue := report.Value - report.Change
 
 	var hold *QuietHoursHold
+	// 「作为后备」的渠道这一次不抢跑：主力渠道正常时它完全不该发，否则用户配的
+	// 「主 → 备」就变成了「两条都发」。判断条件是「有启用的渠道把
+	// fallback_notification_id 指向我」，不是「我自己配了后备」——后者只说明
+	// 「我坏了有人补」，与我要不要发无关。放在循环外一次查清，避免每个渠道查一次库。
+	fallbackOnly := make(map[uint]bool)
+	if ids, err := e.fallbackTargets(metric.ProductID); err != nil {
+		log.Printf("获取后备渠道关系失败: %v", err)
+	} else {
+		fallbackOnly = ids
+	}
+
 	// 为每个通知配置评估并发送
-	for _, notification := range notifications {
+	for i := range notifications {
+		notification := &notifications[i]
 		// 只看指定指标的通知，遇到别的指标变化直接跳过。
 		if notification.MetricID != nil && *notification.MetricID != 0 && *notification.MetricID != metric.ID {
 			continue
 		}
-		if resume, held := e.evaluateAndSendSingle(notification, metric, report, product, oldValue); held {
+		// 作为别的渠道后备的渠道不在这里抢跑：主力渠道正常时它完全不该发，
+		// 否则用户配的「主 → 备」就变成了「两条都发」。只有主力这次真的失败、
+		// 且 DeliverWithFallback 走到它，它才会收到这条消息。
+		//
+		// 判断条件是「有渠道把 fallback_notification_id 指向我」，不是「我自己
+		// 配了后备」：自己配了后备只说明「我坏了有人补」，与我要不要发无关。
+		if fallbackOnly[notification.ID] {
+			continue
+		}
+		if resume, held := e.evaluateAndSendSingle(*notification, metric, report, product, oldValue); held {
 			if hold == nil {
 				hold = &QuietHoursHold{}
 			}
@@ -231,8 +252,11 @@ func (e *NotificationEvaluator) evaluateAndSendSingle(
 		return quietResume, true
 	}
 
-	// 发送通知
-	err := e.notificationService.SendNotification(&notification, title, content)
+	// 发送通知。配了后备渠道时这一行可能真的换了条渠道送出去：
+	// 用户设「微信为主、邮件兜底」，微信挂了就该由邮件送达这一次，而不是
+	// 把这条增长留在一条 failed 记录里等重试耗尽。
+	outcome := DeliverWithFallback(e.db, e.notificationService, &notification, title, content)
+	err := outcomeErr(outcome)
 
 	if err != nil {
 		// 兜底：即便某条路径漏了 IsLocalExecChannel 判定，落到这里的是「本地执行型
@@ -264,12 +288,57 @@ func (e *NotificationEvaluator) evaluateAndSendSingle(
 				log.Printf("渠道失败告警写入失败 (记录ID: %d): %v", record.ID, alertErr)
 			}
 		}
+		if outcome.PrimaryFailed && len(outcome.Traces) > 0 {
+			// 主力失败、后备也没送到（或后备被跳过）：记录上要留住试过谁。
+			// 否则用户看到一条 failed，只能知道「这个渠道」，不知道兜底也试过了。
+			e.recordService.UpdateRecord(record.ID, map[string]interface{}{
+				"fallback_attempts": MarshalFallbackTraces(outcome.Traces),
+			})
+		}
 		log.Printf("发送通知失败 (配置ID: %d): %v", notification.ID, err)
 	} else {
-		// 发送成功
-		e.recordService.MarkAsSuccess(record.ID, "success")
+		// 发送成功。若实际是后备渠道送达的，记录上必须写清「谁送的」与「谁坏了」：
+		// 记成主渠道自己成功，等于把一条坏渠道藏在一堆 success 里。
+		payload := "success"
+		if outcome.PrimaryFailed {
+			landing := &FallbackLanding{
+				PrimaryName:     notificationDisplayName(&notification),
+				PrimaryType:     string(notification.Type),
+				DeliveredByName: notificationDisplayName(outcome.Notification),
+				PrimaryFailed:   true,
+				Attempts:        outcome.Traces,
+			}
+			payload = landing.Summary()
+			e.recordService.UpdateRecord(record.ID, map[string]interface{}{
+				"delivered_by_notification_id": outcome.Notification.ID,
+				"fallback_attempts":            MarshalFallbackTraces(outcome.Traces),
+			})
+		}
+		e.recordService.MarkAsSuccess(record.ID, payload)
 	}
 	return time.Time{}, false
+}
+
+// fallbackTargets 返回「被同产品某条启用渠道声明为后备」的渠道 ID 集合。
+//
+// 这些渠道在常规评估里不发：它们的职责是「主力坏了补一条」，不是自己也发一遍。
+// 它们仍可能收到消息——只有 DeliverWithFallback 在主力失败时才会走到它们。
+func (e *NotificationEvaluator) fallbackTargets(productID uint) (map[uint]bool, error) {
+	out := make(map[uint]bool)
+	var rows []struct{ FallbackNotificationID uint }
+	if err := e.db.Model(&models.ProductNotification{}).
+		Select("fallback_notification_id").
+		Where("product_id = ? AND enabled = ? AND fallback_notification_id IS NOT NULL AND fallback_notification_id > 0",
+			productID, true).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		if r.FallbackNotificationID != 0 {
+			out[r.FallbackNotificationID] = true
+		}
+	}
+	return out, nil
 }
 
 // CheckTriggerCondition 检查是否满足触发条件。

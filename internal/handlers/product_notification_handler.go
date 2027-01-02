@@ -138,6 +138,10 @@ type notificationWriteRequest struct {
 	QuietHoursEnabled bool   `json:"quiet_hours_enabled"`
 	QuietHoursStart   string `json:"quiet_hours_start"`
 	QuietHoursEnd     string `json:"quiet_hours_end"`
+
+	// FallbackNotificationID 是本条渠道失败后改由谁送达（本渠道的后备渠道）。
+	// 不填（null/0）就是老行为：没有兜底链，失败就是失败。
+	FallbackNotificationID *uint `json:"fallback_notification_id"`
 }
 
 // normalizeQuietHours 校验并归一化勿扰窗口，非法值返回 400 而不是存下一个永不触发的字符串。
@@ -252,6 +256,8 @@ func (h *ProductNotificationHandler) CreateNotification(c *gin.Context) {
 		QuietHoursEnabled: req.QuietHoursEnabled,
 		QuietHoursStart:   quietStart,
 		QuietHoursEnd:     quietEnd,
+
+		FallbackNotificationID: req.FallbackNotificationID,
 	}
 
 	err = h.service.CreateNotification(notification, userID.(uint))
@@ -330,6 +336,8 @@ func (h *ProductNotificationHandler) UpdateNotification(c *gin.Context) {
 		QuietHoursEnabled: req.QuietHoursEnabled,
 		QuietHoursStart:   quietStart,
 		QuietHoursEnd:     quietEnd,
+
+		FallbackNotificationID: req.FallbackNotificationID,
 	}
 
 	err = h.service.UpdateNotification(uint(id), updates, userID.(uint))

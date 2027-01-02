@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
@@ -369,4 +370,134 @@ func keysOf(m map[uint]struct{}) []uint {
 		out = append(out, k)
 	}
 	return out
+}
+
+// ChannelFallbackCode 是「主力失败、后备送达」这类提示的系统消息机器码。
+// 与 ChannelAlertCode 分开：那条说的是「消息丢了」，这条说的是「消息没丢、但送它的渠道换了」。
+const ChannelFallbackCode = "channel_fallback_delivered"
+
+// NotifyFallbackBroken 是「主力失败、后备送达」时的如实记录：这条增长送到了，
+// 但送它的不是你以为的那条渠道。
+//
+// 与 NotifyChannelFailure 的分工：
+//   - 全都没送到 → NotifyChannelFailure 照旧按 failed 记录发「渠道坏了」；
+//   - 主力坏了但后备送到了 → 这里写一条提示。它不能复用失败告警：
+//     失败告警的语义是「消息丢了」，而这条其实没丢，骗用户去补发是错的。
+//
+// 冷却窗口与失败告警同一套（同一渠道 6 小时至多一条提示），否则主渠道挂着不动时，
+// 每次变化都补一句「又是它坏了」。
+func (s *ChannelAlertService) NotifyFallbackBroken(recordID uint) (bool, error) {
+	var record models.NotificationRecord
+	if err := s.db.First(&record, recordID).Error; err != nil {
+		return false, fmt.Errorf("通知记录不存在: %w", err)
+	}
+
+	landing := DescribeRecordFallback(s.db, &record)
+	if landing == nil || !landing.PrimaryFailed {
+		return false, nil
+	}
+	// 只有「换人送达」才提示；全都失败由失败告警负责说清楚。
+	if !landing.FallbackDelivered() {
+		return false, nil
+	}
+
+	var notification models.ProductNotification
+	if err := s.db.First(&notification, record.NotificationConfigID).Error; err != nil {
+		return false, fmt.Errorf("通知配置不存在: %w", err)
+	}
+	if IsLocalExecChannel(&notification) {
+		return false, nil
+	}
+
+	winStart := time.Now().Add(-channelAlertDedupeWindow)
+	var recentMsgs []models.Message
+	if err := s.db.Model(&models.Message{}).
+		Where("type = ? AND related_type = ? AND related_id = ? AND created_at >= ?",
+			models.MessageTypeSystem, ChannelFallbackCode, notification.ProductID, winStart).
+		Select("id", "extra_data").
+		Order("created_at DESC").Limit(50).
+		Find(&recentMsgs).Error; err != nil {
+		return false, err
+	}
+	for _, m := range recentMsgs {
+		if messageNotificationID(m.ExtraData) == notification.ID {
+			return false, nil
+		}
+	}
+
+	// 「丢的是什么」只说变化值：用户要判断的是「这条值不值得现在去修主力」，
+	// 给他一个具体数字就够了；事件名与正文在记录抽屉里本来就能展开看到。
+	eventText := ""
+	if record.MetricReportID != 0 {
+		var report models.MetricReport
+		if err := s.db.Select("id", "value").First(&report, record.MetricReportID).Error; err == nil {
+			name := ""
+			if record.MetricID != 0 {
+				var metric models.Metric
+				if err := s.db.Select("id", "name", "unit").First(&metric, record.MetricID).Error; err == nil {
+					name = metric.Name
+					if metric.Unit != "" {
+						eventText = fmt.Sprintf("这次「%s」到了 %s%s。\n", name, models.FormatMilestoneNumber(report.Value), metric.Unit)
+					}
+				}
+			}
+			if eventText == "" && name != "" {
+				eventText = fmt.Sprintf("这次「%s」到了 %s。\n", name, models.FormatMilestoneNumber(report.Value))
+			}
+		}
+	}
+
+	title := fmt.Sprintf("通知渠道「%s」发送失败，这次由「%s」送达", landing.PrimaryName, landing.DeliveredByName)
+	var b strings.Builder
+	b.WriteString(landing.Summary())
+	b.WriteString("，但这条消息没有丢，不用手动补发。\n")
+	b.WriteString(eventText)
+	for _, t := range landing.Attempts {
+		if t.Error == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "· 「%s」失败原因：%s\n", t.NotificationName, t.Error)
+	}
+	b.WriteString("修好主力渠道后，后续通知会重新走它。")
+
+	recipients, err := s.productRecipients(notification.ProductID)
+	if err != nil {
+		return false, err
+	}
+	if len(recipients) == 0 {
+		return false, nil
+	}
+
+	extra := fmt.Sprintf(`{"code":%q,"notification_id":%d,"product_id":%d,"record_id":%d,"delivered_by":%d}`,
+		ChannelFallbackCode, notification.ID, notification.ProductID, record.ID, record.DeliveredByNotificationID)
+
+	wrote := 0
+	for _, userID := range recipients {
+		msg := &models.Message{
+			Type:        models.MessageTypeSystem,
+			ReceiverID:  userID,
+			Title:       title,
+			Content:     b.String(),
+			Status:      models.MessageStatusUnread,
+			RelatedID:   &notification.ProductID,
+			RelatedType: ChannelFallbackCode,
+			ExtraData:   extra,
+		}
+		if err := s.messages.CreateMessage(msg); err != nil {
+			log.Printf("[CHANNEL-ALERT] 写入兜底送达提示失败（用户 %d，渠道 %d）: %v", userID, notification.ID, err)
+			continue
+		}
+		wrote++
+	}
+	return wrote > 0, nil
+}
+
+// NotifyFallbackBestEffort 是「主力失败但送到了」之后的收尾钩子，任何错误只记日志。
+func NotifyFallbackBestEffort(db *gorm.DB, recordID uint) {
+	if db == nil {
+		return
+	}
+	if _, err := NewChannelAlertServiceWithDB(db).NotifyFallbackBroken(recordID); err != nil {
+		log.Printf("[CHANNEL-ALERT] 兜底送达提示写入失败 (记录ID: %d): %v", recordID, err)
+	}
 }

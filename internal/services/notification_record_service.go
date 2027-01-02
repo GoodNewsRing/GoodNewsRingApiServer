@@ -144,9 +144,15 @@ func (s *NotificationRecordService) GetConfigStats(configID uint) (*models.Notif
 		return nil, err
 	}
 
-	// 统计成功数
+	// 统计成功数。
+	//
+	// 包含「由这条配置本身送出」和「作为别人的后备把消息送到了」两种：
+	// 前者是 notification_config_id 就是它，后者是 delivered_by_notification_id 是它。
+	// 后备渠道真的送出去了却不计入，用户看到的可用性会把它读成「从来没成功过」，
+	// 明明刚用它收过消息，页面上却是红的。
 	if err := s.db.Model(&models.NotificationRecord{}).
-		Where("notification_config_id = ? AND status = ?", configID, models.NotificationStatusSuccess).
+		Where("status = ? AND (notification_config_id = ? OR delivered_by_notification_id = ?)",
+			models.NotificationStatusSuccess, configID, configID).
 		Count(&stats.SuccessCount).Error; err != nil {
 		return nil, err
 	}
@@ -187,9 +193,15 @@ func (s *NotificationRecordService) GetConfigStats(configID uint) (*models.Notif
 	// 最近一次真实成功与失败（用于回答「最近还能不能真的送达」）。
 	var lastSuccess models.NotificationRecord
 	if err := s.db.Model(&models.NotificationRecord{}).
-		Where("notification_config_id = ? AND status = ?", configID, models.NotificationStatusSuccess).
+		Where("status = ? AND (notification_config_id = ? OR delivered_by_notification_id = ?)",
+			models.NotificationStatusSuccess, configID, configID).
 		Order("created_at DESC, id DESC").First(&lastSuccess).Error; err == nil {
 		stats.LastSuccessAt = &lastSuccess.CreatedAt
+		// 这条成功是替别人送出的：可用性判定要说明「它送的是别的渠道的消息」，
+		// 否则「最近一次成功」读起来像「主渠道自己恢复了」。
+		if lastSuccess.NotificationConfigID != configID {
+			stats.DeliveredAsFallback = true
+		}
 	}
 
 	var lastFailure models.NotificationRecord
@@ -208,6 +220,17 @@ func (s *NotificationRecordService) GetConfigStats(configID uint) (*models.Notif
 		if stats.LastFailureAt == nil || manualFailure.CreatedAt.After(*stats.LastFailureAt) {
 			stats.LastFailureAt = &manualFailure.CreatedAt
 			stats.LastError = manualFailure.ErrorMessage
+		}
+	}
+
+	// 「它正在给谁兜底」：同一个产品下启用渠道里，把 fallback_notification_id
+	// 指向本渠道的那些。这是渠道列表能直接说出的一句话事实，不必前端自己扫。
+	if err := s.db.Model(&models.ProductNotification{}).
+		Where("fallback_notification_id = ? AND enabled = ?", configID, true).
+		Order("id ASC").
+		Pluck("name", &stats.FallbackForNames).Error; err == nil {
+		if stats.FallbackForNames == nil {
+			stats.FallbackForNames = []string{}
 		}
 	}
 
@@ -445,6 +468,10 @@ func (s *NotificationRecordService) MarkAsSuccess(recordID uint, responsePayload
 	}
 	// 成功是「渠道恢复」的唯一证据：若此前报过失败告警，这里把闭环补上。
 	NotifyChannelRecoveredBestEffort(s.db, recordID)
+	// 后备送达但主渠道这次确实坏了：补一条「谁替它送了」的提示。
+	// 放在这里（所有成功路径共用）而不是各处发送点各写一份：
+	// 评估器、重试、手动重发与日报都走 MarkAsSuccess/这里，口径天然一致。
+	NotifyFallbackBestEffort(s.db, recordID)
 	return nil
 }
 

@@ -93,6 +93,9 @@ func (s *ProductNotificationService) UpdateNotification(id uint, updates *models
 	if updates.ProductID == 0 {
 		updates.ProductID = existingNotification.ProductID
 	}
+	// 校验后备次序时需要知道「这条渠道自己是谁」：否则「后备设成自己」和
+	// 「链条绕回自己」这两类成环在编辑路径上会漏过。
+	updates.ID = id
 
 	// 验证通知配置
 	if err := s.validateNotificationConfig(updates); err != nil {
@@ -125,6 +128,9 @@ func (s *ProductNotificationService) UpdateNotification(id uint, updates *models
 		"quiet_hours_enabled": updates.QuietHoursEnabled,
 		"quiet_hours_start":   updates.QuietHoursStart,
 		"quiet_hours_end":     updates.QuietHoursEnd,
+		// 后备次序必须一起写：只在界面上把「主 → 备」选好、更新接口不写这一列，
+		// 保存后兜底链根本不存在，用户会以为已经配好了。
+		"fallback_notification_id": updates.FallbackNotificationID,
 	}
 
 	err = db.Model(existingNotification).Updates(updateData).Error
@@ -193,6 +199,14 @@ func (s *ProductNotificationService) validateNotificationConfig(notification *mo
 
 	if notification.Config == "" {
 		return errors.New("通知配置不能为空")
+	}
+
+	// 后备渠道（「主渠道挂了由谁来补发」）的候选范围必须在保存时就收紧：
+	// 跨产品、指向自己、指向停用/本地执行型渠道、以及成环，都会让运行时的
+	// 兜底链要么替别的产品发言，要么原地打转。宁可保存时报错，也不要存下
+	// 一个「看起来配了兜底、实际永远送不出去」的渠道。
+	if err := s.validateFallbackNotification(notification); err != nil {
+		return err
 	}
 
 	// 触发阈值与静默期不得为负：负阈值会让 absolute 条件在「无变化」时也命中，
@@ -520,5 +534,76 @@ func (s *ProductNotificationService) validateNotificationConfig(notification *mo
 		return errors.New("不支持的通知类型")
 	}
 
+	return nil
+}
+
+// maxFallbackHop 是保存侧允许的最长「主 → 备」跳数。
+// 与运行时的链条上限保持一致：运行时多走一跳此刻不该被存进来。
+const maxFallbackHop = 5
+
+// validateFallbackNotification 校验「主渠道 → 后备渠道」这条次序是否可以保存。
+//
+// 只在 FallbackNotificationID 非空时校验；为空即老行为，一个库查询都不多发。
+// 拒绝的情形都是运行时同样会拒绝的：不存在的渠道、跨产品、指向自己、
+// 停用渠道、浏览器推送这类本地执行型渠道，以及沿链条向上能找到自己（成环）。
+func (s *ProductNotificationService) validateFallbackNotification(notification *models.ProductNotification) error {
+	if notification.FallbackNotificationID == nil || *notification.FallbackNotificationID == 0 {
+		return nil
+	}
+	fallbackID := *notification.FallbackNotificationID
+
+	// 指向自己是「主渠道坏了用自己补」——运行时每次都会直接跳过，存了也是假的。
+	// 编辑已有渠道时 notification.ID 已知；新建时 ID 为 0，这条判断自然不触发。
+	if notification.ID != 0 && notification.ID == fallbackID {
+		return errors.New("不能把渠道自己的「后备渠道」设成它自己")
+	}
+
+	var candidate models.ProductNotification
+	if err := database.GetDB().Select("id", "product_id", "name", "type", "enabled", "fallback_notification_id").
+		First(&candidate, fallbackID).Error; err != nil {
+		return errors.New("指定的后备渠道不存在")
+	}
+	if candidate.ProductID != notification.ProductID {
+		return errors.New("后备渠道必须属于同一个产品")
+	}
+	if !candidate.Enabled {
+		return fmt.Errorf("后备渠道「%s」已停用，无法作为后备", candidate.Name)
+	}
+	// 本地执行型渠道（浏览器推送）只能由用户浏览器当时恰好在线时送达，服务端
+	// 不能承诺「主渠道挂了它一定能补上」，因此不能作为后备。
+	if candidate.IsLocalExecOnly() {
+		return fmt.Errorf("后备渠道「%s」是浏览器推送，只能本地送达，不能作为后备", candidate.Name)
+	}
+	// 本条渠道自己也不能是本地执行型：那种渠道没有服务端投递动作，谈不上「失败后转后备」。
+	if notification.IsLocalExecOnly() {
+		return errors.New("浏览器推送渠道不会在服务端发送，无法配置后备渠道")
+	}
+
+	// 成环检查：从候选渠道沿它自己的 fallback_notification_id 往上走，
+	// 若走回本条渠道（编辑场景 ID 已知）或形成闭环（走回候选自身），拒绝。
+	visited := map[uint]bool{candidate.ID: true}
+	current := candidate
+	for i := 0; i < maxFallbackHop; i++ {
+		if current.FallbackNotificationID == nil || *current.FallbackNotificationID == 0 {
+			return nil
+		}
+		nextID := *current.FallbackNotificationID
+		if notification.ID != 0 && nextID == notification.ID {
+			return errors.New("后备渠道的链条会绕回本条渠道，不能保存成环的兜底链")
+		}
+		if visited[nextID] {
+			return errors.New("后备渠道的链条已经成环，请检查这几条渠道的后备设置")
+		}
+		visited[nextID] = true
+
+		var next models.ProductNotification
+		if err := database.GetDB().Select("id", "fallback_notification_id").
+			First(&next, nextID).Error; err != nil {
+			// 链条上某条渠道已删除：运行时会把这一跳记成 FALLBACK_MISSING 并停住。
+			// 保存侧不因此拒绝——用户可能正在逐个修，删掉的渠道不是这次配置的错。
+			return nil
+		}
+		current = next
+	}
 	return nil
 }

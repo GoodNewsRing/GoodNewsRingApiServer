@@ -71,12 +71,17 @@ func (h *NotificationRecordHandler) GetNotificationRecords(c *gin.Context) {
 	// 用并行 map（recordID -> summary）而不是塞进记录本体，避免改变已有字段语义。
 	summaries := services.BuildFailureSummaries(database.DB, records)
 
+	// 兜底结论：记录页要能直接看出「主力失败了，但这条由后备送达」与「全都失败」。
+	// success 记录也可能带兜底痕迹（主力失败、后备成功），所以这里不做状态过滤。
+	fallbacks := services.DescribeFallbackLandings(database.DB, records)
+
 	c.JSON(http.StatusOK, gin.H{
 		"records":           records,
 		"total":             total,
 		"page":              page,
 		"page_size":         pageSize,
 		"failure_summaries": summaries,
+		"fallbacks":         fallbacks,
 	})
 }
 
@@ -170,6 +175,11 @@ func (h *NotificationRecordHandler) GetRecordByID(c *gin.Context) {
 	resp := gin.H{"record": record}
 	if record.Status == models.NotificationStatusFailed {
 		resp["failure_summary"] = services.BuildFailureSummary(database.DB, record)
+	}
+	// 单条详情也带兜底结论：主力失败但后备送达时，它是一条 success 记录，
+	// 只靠 response_payload 里的一句话不足以让前端稳定渲染。
+	if landing := services.DescribeRecordFallback(database.DB, record); landing != nil {
+		resp["fallback"] = landing
 	}
 
 	c.JSON(http.StatusOK, resp)

@@ -178,7 +178,10 @@ func (w *RetryWorker) processRetry(record *models.NotificationRecord) {
 	originalContent := payload.Content
 	payload.Content = deferredBriefing(record, payload.Content, time.Now())
 	briefed := payload.Content != originalContent
-	err := w.notificationService.SendNotification(&notification, payload.Title, payload.Content)
+	// 重试同样走兜底链：主渠道重试三次都没救回来，用户配的后备渠道还在那儿。
+	// 兜底只在「这次投递」里发生一次，不会把重试次数消耗在任何一条渠道上。
+	outcome := DeliverWithFallback(w.db, w.notificationService, &notification, payload.Title, payload.Content)
+	err := outcomeErr(outcome)
 
 	if err != nil {
 		// 发送失败
@@ -190,6 +193,14 @@ func (w *RetryWorker) processRetry(record *models.NotificationRecord) {
 		if briefed {
 			restore, _ := json.Marshal(map[string]interface{}{"title": payload.Title, "content": originalContent})
 			w.recordService.UpdateRecord(record.ID, map[string]interface{}{"request_payload": string(restore)})
+		}
+
+		// 走过兜底链却没送达：把试过的渠道留在记录上，用户点开这条 failed 时
+		// 才知道「后备也试过了」，而不是以为系统根本没试后备。
+		if len(outcome.Traces) > 0 {
+			w.recordService.UpdateRecord(record.ID, map[string]interface{}{
+				"fallback_attempts": MarshalFallbackTraces(outcome.Traces),
+			})
 		}
 
 		// 本地执行型标志错误同样不算失败（兜底，防配置在重试中途被改成浏览器推送）。
@@ -232,7 +243,22 @@ func (w *RetryWorker) processRetry(record *models.NotificationRecord) {
 	} else {
 		// 发送成功
 		log.Printf("重试发送成功 (记录ID: %d, 重试次数: %d)", record.ID, record.RetryCount+1)
-		w.recordService.MarkAsSuccess(record.ID, "重试成功")
+		payloadNote := "重试成功"
+		if outcome.PrimaryFailed {
+			landing := &FallbackLanding{
+				PrimaryName:     notificationDisplayName(&notification),
+				PrimaryType:     string(notification.Type),
+				DeliveredByName: notificationDisplayName(outcome.Notification),
+				PrimaryFailed:   true,
+				Attempts:        outcome.Traces,
+			}
+			payloadNote = landing.Summary()
+			w.recordService.UpdateRecord(record.ID, map[string]interface{}{
+				"delivered_by_notification_id": outcome.Notification.ID,
+				"fallback_attempts":            MarshalFallbackTraces(outcome.Traces),
+			})
+		}
+		w.recordService.MarkAsSuccess(record.ID, payloadNote)
 	}
 }
 

@@ -99,6 +99,15 @@ type ProductNotification struct {
 	MaxRetries    int `json:"max_retries" gorm:"default:3"`     // 最大重试次数
 	RetryInterval int `json:"retry_interval" gorm:"default:30"` // 初始重试间隔（秒）
 
+	// FallbackNotificationID 是「这条渠道发不出去时，改由谁送达」——即本渠道的后备渠道。
+	//
+	// 为什么挂在渠道上而不是新建「兜底链」：用户已经有 N 条配好的渠道，缺的不是
+	// 再建一套概念，而是「主的那条挂了，用我另一条已经配好的那条发」。留空（nil）
+	// 就是老行为——独立渠道，谁也不给谁兜底，默认路径一字不变。
+	// 只允许指向同一产品下已启用、非浏览器推送的另一条渠道，且链条不允许成环。
+	// 被指向的渠道在常规评估里不抢跑，只在主力失败时由兜底链交给它。
+	FallbackNotificationID *uint `json:"fallback_notification_id,omitempty" gorm:"index"`
+
 	// 每日摘要：同一个渠道除了「变化时推送」，还可以每天固定时间推一条汇总。
 	// 只为已有渠道加开关，而不是新增一套「摘要渠道」——用户已经配好的微信/飞书
 	// 就是最合适的落点，再加一套渠道体系只会增加理解成本。
