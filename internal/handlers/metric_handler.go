@@ -1,9 +1,11 @@
 package handlers
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -816,6 +818,118 @@ func (h *MetricHandler) TriggerHttpPull(c *gin.Context) {
 			"message": "Metric data pulled successfully",
 		})
 	}
+}
+
+// ImportMetricReports 批量导入该指标的历史上报（POST /api/metrics/:metric_id/reports/import）。
+//
+// 为什么做这个：用户从别的工具或表格迁徙过来时，历史数据进不来，周对比、月趋势、
+// 动量、异常基线、日报就都没有基准——产品值钱的「结论」在空数据上无从谈起。
+// 权限校验与 ReportMetric 完全同构（同一套 JWT / API Token 双模式），免得出现
+// 「能逐条上报却不能批量导入」或反过来的越权缺口。
+func (h *MetricHandler) ImportMetricReports(c *gin.Context) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	metricID, err := strconv.ParseUint(c.Param("metric_id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid metric ID"})
+		return
+	}
+
+	metric, err := h.metricService.GetMetricByID(uint(metricID))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Metric not found"})
+		return
+	}
+
+	authType, _ := c.Get("auth_type")
+	if authType == "api_token" {
+		tokenType, _ := c.Get("token_type")
+		switch tokenType {
+		case "metric":
+			tokenMetricID, exists := c.Get("metric_id")
+			if !exists || tokenMetricID.(uint) != uint(metricID) {
+				c.JSON(http.StatusForbidden, gin.H{"error": "Token does not have permission for this metric"})
+				return
+			}
+		case "product":
+			tokenProductID, exists := c.Get("product_id")
+			if !exists || tokenProductID.(uint) != metric.ProductID {
+				c.JSON(http.StatusForbidden, gin.H{"error": "Token does not have permission for this product"})
+				return
+			}
+		case "user":
+			// user-level token 走正常权限检查
+		default:
+			c.JSON(http.StatusForbidden, gin.H{"error": "Invalid token type"})
+			return
+		}
+	}
+
+	if authType == "jwt" || (authType == "api_token" && c.GetString("token_type") == "user") {
+		userInterface, exists := c.Get("user")
+		if !exists {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+			return
+		}
+		user, ok := userInterface.(models.User)
+		if !ok {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "用户信息格式错误"})
+			return
+		}
+		if !user.IsAdmin &&
+			!h.productService.IsUserProductMember(metric.ProductID, userID.(uint)) &&
+			!h.productService.IsUserProductOwner(metric.ProductID, userID.(uint)) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
+			return
+		}
+	}
+
+	// body 两种形态都收：`{"reports":[...]}` 与直接 `[...]`。
+	// 用 RawMessage 先判断首字符，而不是连着两次 ShouldBindJSON——gin 的 body
+	// 读过一次就空了，第二次必然失败（之前就这么把裸数组当成 400 拒掉了）。
+	raw, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无法读取请求体"})
+		return
+	}
+	trimmed := bytes.TrimSpace(raw)
+	var rows []services.MetricImportRow
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		if err := json.Unmarshal(trimmed, &rows); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+	} else {
+		var payload struct {
+			Reports []services.MetricImportRow `json:"reports"`
+		}
+		if err := json.Unmarshal(trimmed, &payload); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		rows = payload.Reports
+	}
+
+	reportUserID := userID.(uint)
+	if reportUserID == 0 {
+		reportUserID = services.ReportUserIDForProduct(metric.ProductID)
+	}
+
+	result, err := services.NewMetricImportService().ImportReports(metric, metric.ProductID, reportUserID, rows)
+	if err != nil {
+		if errors.Is(err, services.ErrMetricImportEmpty) || errors.Is(err, services.ErrMetricImportTooLarge) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to import metric reports"})
+		return
+	}
+
+	c.JSON(http.StatusOK, result)
 }
 
 // ExportMetricHistory 把指标历史导出为 CSV（GET /api/metrics/:metric_id/history.csv）。

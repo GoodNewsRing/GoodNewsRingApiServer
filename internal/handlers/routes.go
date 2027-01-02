@@ -246,6 +246,9 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		authenticated.GET("/metrics/:metric_id/history", middleware.RequireMetricAccess(), metricHandler.GetMetricHistory)
 		// 历史导出 CSV：用户要拿数据去汇报/贴周报，没有导出就只能截图。
 		authenticated.GET("/metrics/:metric_id/history.csv", middleware.RequireMetricAccess(), metricHandler.ExportMetricHistory)
+		// 历史导入：迁徙用户的已有曲线要能接进来，否则所有派生结论都没有基准。
+		// 导入的历史行只落库、不触发提醒与外部通知（见 MetricImportService）。
+		authenticated.POST("/metrics/:metric_id/reports/import", middleware.RequireMetricAccess(), metricHandler.ImportMetricReports)
 		authenticated.GET("/products/:id/metrics/history", middleware.RequireProductAccess(), metricHandler.GetProductMetricsHistory)
 
 		// 提醒配置相关
