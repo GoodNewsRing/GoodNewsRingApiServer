@@ -167,6 +167,10 @@ func SetupRoutes(r *gin.Engine, setupMode bool) {
 		authenticated.POST("/products/:id/members", middleware.RequireProductAccess(), productHandler.AddMember)
 		authenticated.DELETE("/products/:id/members/:member_id", middleware.RequireProductAccess(), productHandler.RemoveMember)
 		authenticated.GET("/products/:id/webhook-url", middleware.RequireProductAccess(), productHandler.GetWebhookURL)
+		// webhook 签名密钥：设置（留空=服务端生成）/ 清空。写操作在 handler 内另限所有者，
+		// 这里沿用 RequireUserToken + 产品作用域，避免一个受限的产品上报 token 改掉它。
+		authenticated.PUT("/products/:id/webhook-secret", middleware.RequireUserToken(), middleware.RequireProductAccess(), productHandler.SetWebhookSecret)
+		authenticated.DELETE("/products/:id/webhook-secret", middleware.RequireUserToken(), middleware.RequireProductAccess(), productHandler.ClearWebhookSecret)
 
 		// 产品大屏用户设置相关
 		authenticated.GET("/products/:id/dashboard/settings", middleware.RequireProductAccess(), productDashboardUserSettingsHandler.GetUserSettings)

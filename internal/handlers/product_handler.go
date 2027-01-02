@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -367,6 +368,10 @@ func (h *ProductHandler) addCurrentValuesToProduct(product *models.Product) map[
 		"updated_at":   product.UpdatedAt,
 		"owner":        product.Owner,
 		"members":      product.Members,
+		// 详情页要回答「这个产品的 webhook 有签名校验吗」。只给布尔与设置时间，
+		// 明文 secret 永远不经过这条响应（模型字段本身也是 json:"-"）。
+		"webhook_secret_set":        strings.TrimSpace(product.WebhookSecret) != "",
+		"webhook_secret_updated_at": product.WebhookSecretUpdatedAt,
 	}
 
 	// 为每个指标添加当前值
@@ -537,10 +542,89 @@ func (h *ProductHandler) GetWebhookURL(c *gin.Context) {
 	// 格式：http://your-domain.com/api/webhooks/github/{webhook_token}
 	webhookURL := fmt.Sprintf("%s/api/webhooks/github/%s", getBaseURL(c), product.WebhookToken)
 
+	// secret 明文绝不回显：这是要贴到 GitHub 的第二把钥匙。这里只回答「设没设」，
+	// 前端据此决定显示「已开启签名校验」还是「还没配，URL 泄露就能被伪造」。
+	secretSet := strings.TrimSpace(product.WebhookSecret) != ""
+
 	c.JSON(http.StatusOK, gin.H{
-		"webhook_url":   webhookURL,
-		"webhook_token": product.WebhookToken,
-		"instructions":  "将此URL配置到您的GitHub仓库的Webhook设置中，选择'application/json'格式，并选择您需要监听的事件（如push、star、fork、issues、pull_request等）。",
+		"webhook_url":               webhookURL,
+		"webhook_token":             product.WebhookToken,
+		"webhook_secret_set":        secretSet,
+		"webhook_secret_updated_at": product.WebhookSecretUpdatedAt,
+		"instructions":              "将此URL配置到您的GitHub仓库的Webhook设置中，选择'application/json'格式，并选择您需要监听的事件（如push、star、fork、issues、pull_request等），并把 Secret 填成这里生成的签名密钥，否则任何人都能伪造事件。",
+	})
+}
+
+// SetWebhookSecret 设置（或生成）产品的 webhook secret。
+// 入参 secret 留空表示由服务端生成一个；无论哪种，明文只在这一次响应里出现一次，
+// 供用户复制到 GitHub 仓库设置——之后任何接口都不会再回显它。
+func (h *ProductHandler) SetWebhookSecret(c *gin.Context) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	productID, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid product ID"})
+		return
+	}
+	// 写操作只允许所有者：成员能看 URL，但不该替所有者改「谁能往这条曲线的数据里写」。
+	if !h.productService.IsUserProductOwner(uint(productID), userID.(uint)) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Only product owner can change webhook secret"})
+		return
+	}
+
+	var req struct {
+		Secret string `json:"secret"`
+	}
+	// 空 body 也合法（等价于「帮我生成一个」），所以绑定失败不打断，只当作没填。
+	_ = c.ShouldBindJSON(&req)
+
+	secret, err := h.productService.SetProductWebhookSecret(uint(productID), req.Secret)
+	if err != nil {
+		if errors.Is(err, services.ErrWebhookSecretTooShort) || errors.Is(err, services.ErrWebhookSecretTooLong) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save webhook secret"})
+		return
+	}
+
+	// 明文只在此处出现一次；调用方复制走即可。
+	c.JSON(http.StatusOK, gin.H{
+		"webhook_secret": secret,
+		"secret_set":     true,
+		"message":        "请把同一个值填到 GitHub 仓库 Webhook 设置的 Secret 里；这个值以后不会再显示。",
+	})
+}
+
+// ClearWebhookSecret 清除产品的 webhook secret，回到「不校验签名」的老行为。
+func (h *ProductHandler) ClearWebhookSecret(c *gin.Context) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
+		return
+	}
+
+	productID, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid product ID"})
+		return
+	}
+	if !h.productService.IsUserProductOwner(uint(productID), userID.(uint)) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Only product owner can change webhook secret"})
+		return
+	}
+
+	if err := h.productService.ClearProductWebhookSecret(uint(productID)); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to clear webhook secret"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"secret_set": false,
+		"warning":    "已关闭签名校验：现在拿到这条 URL 的人都能伪造事件，建议重新配置 secret。",
 	})
 }
 

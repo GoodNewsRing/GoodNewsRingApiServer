@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/database"
 	"github.com/GoodNewsRing/GoodNewsRingApiServer/internal/models"
@@ -59,11 +60,30 @@ func (h *GitHubWebhookHandler) HandleWebhook(c *gin.Context) {
 		return
 	}
 
-	// 验证webhook签名（如果配置了secret）
-	signature := c.GetHeader("X-Hub-Signature-256")
-	if signature != "" {
-		// 这里可以添加secret验证逻辑，暂时跳过
-		// TODO: 实现webhook secret验证
+	// 验证 webhook 签名。产品配了 secret 就必须验：签名缺失与签名错误一律 401，
+	// 且读到校验通过为止不碰任何指标/报告/事件——伪造的请求连一条记录都不该落下。
+	// 没配 secret 的产品保持老行为（可直发），但响应里带提示，催用户去配。
+	//
+	// 注意这里用的是上面 io.ReadAll 读到的**原始字节**。若改成 c.ShouldBindJSON
+	// 再拿结构体重新序列化去算 HMAC，键序与空白都会变，GitHub 的签名永远对不上。
+	secretConfigured := strings.TrimSpace(product.WebhookSecret) != ""
+	if secretConfigured {
+		signature := c.GetHeader("X-Hub-Signature-256")
+		if signature == "" {
+			log.Printf("Rejected GitHub webhook without signature: product_id=%d, event=%s", product.ID, eventType)
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"error": "Missing X-Hub-Signature-256: this product has a webhook secret configured",
+			})
+			return
+		}
+		if !services.VerifyGitHubWebhookSignature(product.WebhookSecret, body, signature) {
+			// 只记产品与事件，不记签名值本身（它虽然是派生值，但没有必要出现在日志里）。
+			log.Printf("Rejected GitHub webhook with invalid signature: product_id=%d, event=%s", product.ID, eventType)
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"error": "Invalid X-Hub-Signature-256",
+			})
+			return
+		}
 	}
 
 	// 解析JSON payload
@@ -84,7 +104,22 @@ func (h *GitHubWebhookHandler) HandleWebhook(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "Webhook processed successfully"})
+	c.JSON(http.StatusOK, gin.H{
+		"message":            "Webhook processed successfully",
+		"signature_verified": secretConfigured,
+		"secret_set":         secretConfigured,
+		// 未配置签名时显式提示一次：这条 URL 看得见的人都能往你的曲线上写数，
+		// 回一句「建议配置 secret」比让用户永远不知道要便宜得多。
+		"warning": webhookSecretWarning(secretConfigured),
+	})
+}
+
+// webhookSecretWarning 在未配置 secret 时给出那句提醒；配了就不需要重复说。
+func webhookSecretWarning(secretConfigured bool) string {
+	if secretConfigured {
+		return ""
+	}
+	return "webhook_secret_not_configured: 这个产品的 webhook 没有配置 secret，任何拿到 URL 的人都能伪造事件；建议在仓库设置里填一个 secret 并在产品详情页填入同一个值"
 }
 
 // processGitHubEvent 处理GitHub事件
